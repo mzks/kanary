@@ -889,6 +889,22 @@ A webhook URL is usually a secret: `url = os.environ.get("WEBHOOK_URL")`, as sho
 
 `kanary.describe(event)` returns those parts as a `kanary.Notice` (`title`, `headline`, `symbol`, `color`, `color_hex`, `message`, `fields`, `time`, `text`, `link`), for an output of your own such as Teams or a pager, and for an overridden `payload()`.
 
+#### NtfyOutput
+
+`kanary.NtfyOutput` pushes alerts to phones through [ntfy](https://ntfy.sh), on the public server or one of your own. Unlike a chat channel, each message has a priority, which decides how the phone alerts, so one output can wake people for CRITICAL and stay quiet for WARN.
+
+```python
+@kanary.output(output_id="phone", minimum_severity=kanary.WARN)
+class Phone(kanary.NtfyOutput):
+    url = os.environ.get("NTFY_URL")  # "https://ntfy.sh/<topic>", as the ntfy app shows it
+```
+
+- `url` is the topic's address. On the public `ntfy.sh` anyone who knows the topic can read and post to it: pick a long random topic and keep the URL out of the plugin file, like a webhook URL. The alert messages (host names, values) pass through that server; run your own if they must stay inside (the phones must then reach it). `topic` may be set apart instead, with `url` the server.
+- `token` is an access token (`Authorization: Bearer ...`) for a server with access control: `token = os.environ.get("NTFY_TOKEN")`.
+- The priority comes from the severity while firing: CRITICAL 5 (urgent), ERROR 4 (high), WARN 3 (default), INFO 2 (low). OK, ACKED, and silenced or suppressed events get 2, which does not sound. On Android, 5 vibrates in long bursts with a pop-over, 4 in one long burst with a pop-over, 3 as usual, and 2 lands silently in the drawer. `priorities` changes some of them and keeps the rest: `{"WARN": "high", "OK": 1}`. Keys are severities or states in any of their usual spellings; values are 1 to 5 or `min`, `low`, `default`, `high`, `max` (`urgent`). Override `priority(event)` for anything else.
+- The title is `🔴 FIRING ERROR oil.temperature`, the message the rule's message followed by the fields (state, severity, since, owner, tags, values, runbook), cut to ntfy's 4096 bytes. `viewer_url` opens the viewer when the notification is tapped. `emit_summary(events)` sends one message with the highest priority among them (QuietHours with `release="summary"`).
+- There is no acknowledge button: KANARY's API has no authentication, so do not make it reachable from phones for this. Override `payload()` to add ntfy's own fields (`tags`, `actions`, `delay`; see the [ntfy docs](https://docs.ntfy.sh/publish/#publish-as-json)).
+
 #### FileOutput and CommandOutput
 
 - `FileOutput` appends one JSON object per event to `path` (relative to the plugin file). `include_payload = True` adds the rule's payload. Override `record(event)` to change the object; `kanary.event_record(event)` is the default object.
@@ -917,7 +933,7 @@ class Slack(kanary.SlackOutput):
 ```
 
 - `send(event, callback)` calls `callback(event)` right away unless the event falls in a window (`("HH:MM", "HH:MM")`, may wrap past midnight, read in `timezone`; `"24:00"` is the midnight that ends the day; one window may be written without the list) and is below `minimum_severity` (written as anywhere else: `kanary.CRITICAL`, `"critical"`, `40`). A window that covers the whole day is an error: use the output's `minimum_severity` for that.
-- Such events are held until the quiet period ends; back-to-back windows count as one period. `release` decides what goes out then: `"all"` (default) passes every held event to `callback` in its original order; `"latest"` only the newest held event of each rule; `"summary"` calls `summary(events)` once with all of them, for one message instead of many (`SlackOutput`, `MattermostOutput`, `DiscordOutput`, `WebhookOutput`, and `MailOutput` have `emit_summary(events)`; a single held event goes to `callback` as usual). `defer=False` drops held events instead.
+- Such events are held until the quiet period ends; back-to-back windows count as one period. `release` decides what goes out then: `"all"` (default) passes every held event to `callback` in its original order; `"latest"` only the newest held event of each rule; `"summary"` calls `summary(events)` once with all of them, for one message instead of many (`SlackOutput`, `MattermostOutput`, `DiscordOutput`, `NtfyOutput`, `WebhookOutput`, and `MailOutput` have `emit_summary(events)`; a single held event goes to `callback` as usual). `defer=False` drops held events instead.
 - When an event of a rule is sent right away (for example an escalation to `CRITICAL` at night), that rule's held events are sent first with `"all"`, so the receiver never sees them out of order; with `"latest"` and `"summary"` they are dropped, since the event sent now is newer.
 - `timezone` is anything `kanary.to_timezone()` reads: an IANA name (`"Asia/Tokyo"`), an offset (`"+09:00"`, `"+9"`, `"UTC+9"`), or `"UTC"`; without it, the host's local time.
 - Held events are sent on the output's own thread, between `emit()` calls. A failure there is logged and not retried; a failure while sending right away propagates, so the engine retries `emit()` as usual.

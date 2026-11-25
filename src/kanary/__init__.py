@@ -51,7 +51,7 @@ from .helpers.files import FileOutput, FileSource, LogCountSource
 from .helpers.followups import OutputFollowups
 from .helpers.health import PluginHealthSource
 from .helpers.inbox import Inbox
-from .helpers.http_plugins import DiscordOutput, HTTPJSONSource, MattermostOutput, SlackOutput, WebhookOutput
+from .helpers.http_plugins import DiscordOutput, HTTPJSONSource, MattermostOutput, NtfyOutput, SlackOutput, WebhookOutput
 from .helpers.input_rules import AggregateRule, CountRule, DifferenceRule, KOfNRule
 from .helpers.mail import MailOutput
 from .helpers.notice import Digest, Notice, describe, digest
@@ -178,6 +178,7 @@ __all__ = [
     "DiscordOutput",
     "HTTPJSONSource",
     "MattermostOutput",
+    "NtfyOutput",
     "SlackOutput",
     "WebhookOutput",
     "AggregateRule",

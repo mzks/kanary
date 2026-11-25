@@ -30,7 +30,7 @@ _ORDER = (
     "push", "buffered", "trend", "spike", "frozen", "remote",
     "rule", "range", "threshold", "expected", "stale", "rate", "difference", "k-of-n", "aggregate", "count",
     "multi-source",
-    "output", "webhook", "slack", "mattermost", "discord", "file-log", "command-output", "mail",
+    "output", "webhook", "slack", "mattermost", "discord", "ntfy", "file-log", "command-output", "mail",
     "followups", "delayed", "quiet-hours", "oncall",
 )
 _HEADER = re.compile(r"^# (kanary-template|kind|level|summary|summary-ja): (.+)$")

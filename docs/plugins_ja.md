@@ -882,6 +882,22 @@ webhook URL は通常 secret なので、上の plugin config の節のように
 
 `kanary.describe(event)` はこれらの部品を `kanary.Notice`（`title`、`headline`、`symbol`、`color`、`color_hex`、`message`、`fields`、`time`、`text`、`link`）として返します。Teams や pager など自分の output や、上書きした `payload()` で使えます。
 
+#### NtfyOutput
+
+`kanary.NtfyOutput` は [ntfy](https://ntfy.sh) で携帯に alert を push します。公開の server でも、自分で立てた server でも使えます。chat の channel と違い message ごとに priority があり、それで携帯の鳴り方が決まるので、1 つの output で CRITICAL では起こし、WARN では鳴らさない、ができます。
+
+```python
+@kanary.output(output_id="phone", minimum_severity=kanary.WARN)
+class Phone(kanary.NtfyOutput):
+    url = os.environ.get("NTFY_URL")  # "https://ntfy.sh/<topic>"。ntfy の app に出る address
+```
+
+- `url` は topic の address です。公開の `ntfy.sh` では、topic を知っていれば誰でも読めて、誰でも投稿できます。推測できない長い topic にし、webhook URL と同じく URL は plugin file に書きません。alert の本文（host 名や値）はその server を通ります。外に出したくない場合は自分で server を立てます（携帯からその server に届く必要があります）。`url` を server にして `topic` を別に書くこともできます。
+- `token` は access control のある server 用の access token です（`Authorization: Bearer ...`）: `token = os.environ.get("NTFY_TOKEN")`。
+- priority は、発報中は severity で決まります: CRITICAL 5（urgent）、ERROR 4（high）、WARN 3（default）、INFO 2（low）。OK、ACKED、silence / suppress 中の event は 2 で、鳴りません。Android では、5 は長い振動を繰り返して画面に pop-over、4 は長い振動 1 回と pop-over、3 は通常どおり、2 は音も振動も無く通知欄に入るだけです。`priorities` は書いたものだけを変え、残りは既定のままです: `{"WARN": "high", "OK": 1}`。key は severity か state で、他と同じ書き方ができます。値は 1 から 5、または `min`、`low`、`default`、`high`、`max`（`urgent`）です。それ以外の決め方は `priority(event)` を上書きします。
+- title は `🔴 FIRING ERROR oil.temperature`、本文は rule の message と field（state、severity、since、owner、tag、値、runbook）で、ntfy の上限の 4096 byte に切り詰めます。`viewer_url` を設定すると、通知を tap したときに viewer が開きます。`emit_summary(events)` は、その中で最も高い priority で 1 通にまとめて送ります（`release="summary"` の QuietHours）。
+- ACK ボタンはありません。KANARY の API には認証が無いので、そのために携帯から届く場所へ API を出さないでください。ntfy 独自の field（`tags`、`actions`、`delay`。[ntfy の docs](https://docs.ntfy.sh/publish/#publish-as-json) 参照）は `payload()` を上書きして足します。
+
 #### FileOutput と CommandOutput
 
 - `FileOutput` は event ごとに 1 行の JSON を `path`（plugin file からの相対）に追記します。`include_payload = True` で rule の payload も書きます。形を変えるなら `record(event)` を上書きします。既定の中身は `kanary.event_record(event)` です。
@@ -910,7 +926,7 @@ class Slack(kanary.SlackOutput):
 ```
 
 - `send(event, callback)` は、event が時間帯（`("HH:MM", "HH:MM")`。日付をまたいでもよい。`timezone` で解釈。`"24:00"` はその日の終わりの 0 時。1 つだけなら list にしなくてよい）に入っていて `minimum_severity`（他と同じ書き方: `kanary.CRITICAL`、`"critical"`、`40`）未満でない限り、すぐ `callback(event)` を呼びます。一日中を覆う時間帯はエラーです。それには output の `minimum_severity` を使います。
-- 該当する event は静かな時間帯が終わるまで保留します。続けて並んだ時間帯は 1 つとして扱います。終わったときに何を送るかは `release` で選びます: `"all"`（既定）は保留した event を全部、元の順番で `callback` に渡します。`"latest"` は rule ごとに最新の 1 件だけ。`"summary"` は全部をまとめて `summary(events)` を 1 回呼び、1 通の message にします（`SlackOutput`、`MattermostOutput`、`DiscordOutput`、`WebhookOutput`、`MailOutput` は `emit_summary(events)` を持っています。保留が 1 件だけならいつもどおり `callback` に渡します）。`defer=False` にすると保留せず捨てます。
+- 該当する event は静かな時間帯が終わるまで保留します。続けて並んだ時間帯は 1 つとして扱います。終わったときに何を送るかは `release` で選びます: `"all"`（既定）は保留した event を全部、元の順番で `callback` に渡します。`"latest"` は rule ごとに最新の 1 件だけ。`"summary"` は全部をまとめて `summary(events)` を 1 回呼び、1 通の message にします（`SlackOutput`、`MattermostOutput`、`DiscordOutput`、`NtfyOutput`、`WebhookOutput`、`MailOutput` は `emit_summary(events)` を持っています。保留が 1 件だけならいつもどおり `callback` に渡します）。`defer=False` にすると保留せず捨てます。
 - ある rule の event をすぐ送るとき（夜間の `CRITICAL` への escalation など）、`"all"` ではその rule の保留分を先に送るので、受け手から順番が逆に見えることはありません。`"latest"` と `"summary"` では、今送る event の方が新しいので保留分は捨てます。
 - `timezone` は `kanary.to_timezone()` が読めるものです: IANA 名（`"Asia/Tokyo"`）、offset（`"+09:00"`、`"+9"`、`"UTC+9"`）、`"UTC"`。省略すると host の local time です。
 - 保留分は output の thread で、`emit()` と `emit()` の間に送ります。そこで失敗した場合は log に出すだけで retry しません。すぐ送るときの失敗はそのまま例外になるので、engine が通常どおり `emit()` を retry します。

@@ -1209,6 +1209,52 @@ class HTTPTest(HelperTestCase):
         with self.assertRaisesRegex(ValueError, "M.url is not set"):
             missing.init()
 
+    def test_ntfy_posts_json_to_the_server_root(self):
+        received = []
+        with http_server(make_handler(received)) as base:
+            phone = type("Phone", (kanary.NtfyOutput,), {"output_id": "phone", "url": base + "/alerts-8f3c", "token": "tk_abc",
+                                                         "viewer_url": "http://kanary.example.org/"})()
+            phone.init()
+            phone.emit(make_event())
+            phone.emit_summary([make_event(), make_event(severity=kanary.CRITICAL, rule_id="hv.trip")])
+            apart = type("Apart", (kanary.NtfyOutput,), {"output_id": "apart", "url": base + "/ntfy", "topic": "alerts"})()
+            apart.init()
+            apart.emit(make_event(state=kanary.OK))
+        (_, path, headers, body), (_, _, _, digest), (_, apart_path, apart_headers, apart_body) = received
+        self.assertEqual((path, headers["Authorization"]), ("/", "Bearer tk_abc"))
+        self.assertEqual((body["topic"], body["title"], body["priority"], body["click"]),
+                         ("alerts-8f3c", "🔴 FIRING ERROR oil.temperature", 4, "http://kanary.example.org/"))
+        self.assertTrue(body["message"].startswith("value=95 out of range\nState: OK → FIRING\nSeverity: ERROR"))
+        self.assertEqual((digest["title"], digest["priority"]), ("2 alert events, 2 rules", 5))  # the highest of them
+        self.assertEqual((apart_path, apart_body["topic"], apart_body["priority"]), ("/ntfy/", "alerts", 2))
+        self.assertNotIn("Authorization", apart_headers)
+
+    def test_ntfy_priorities(self):
+        def priority(event, **settings):
+            return type("N", (kanary.NtfyOutput,), {"url": "https://ntfy.sh/t", **settings})().priority(event)
+
+        self.assertEqual([priority(make_event(severity=s)) for s in (kanary.INFO, kanary.WARN, kanary.ERROR, kanary.CRITICAL)],
+                         [2, 3, 4, 5])
+        self.assertEqual([priority(make_event(state=s)) for s in (kanary.OK, kanary.ACKED, kanary.SILENCED)], [2, 2, 2])
+        changed = {"priorities": {"warn": "High", kanary.OK: 1, kanary.ERROR: "5", 40: "urgent"}}  # written any way
+        self.assertEqual([priority(make_event(severity=kanary.WARN), **changed), priority(make_event(state=kanary.OK), **changed),
+                          priority(make_event(severity=kanary.ERROR), **changed), priority(make_event(severity=kanary.CRITICAL), **changed)],
+                         [4, 1, 5, 5])
+        self.assertEqual(priority(make_event(severity=kanary.INFO), **changed), 2)  # the others keep their defaults
+        with self.assertRaisesRegex(ValueError, r"N.priorities\[WARN\]: 7 is not a priority"):
+            type("N", (kanary.NtfyOutput,), {"url": "https://ntfy.sh/t", "priorities": {"WARN": 7}})().init()
+        with self.assertRaisesRegex(ValueError, "unknown key 'FIRING'"):
+            type("N", (kanary.NtfyOutput,), {"url": "https://ntfy.sh/t", "priorities": {"FIRING": 5}})().init()
+        with self.assertRaisesRegex(ValueError, "N.url has no topic"):
+            type("N", (kanary.NtfyOutput,), {"url": "https://ntfy.sh/"})().init()
+
+    def test_ntfy_keeps_the_message_under_its_size_limit(self):
+        event = make_event()
+        event.alert.message = "温度" * 2000  # 3 bytes a character
+        message = type("N", (kanary.NtfyOutput,), {"url": "https://ntfy.sh/t"})().payload(event)["message"]
+        self.assertLessEqual(len(message.encode()), 4096)
+        self.assertTrue(message.endswith("…"))
+
     def test_secrets_come_from_the_environment_or_a_json_file(self):
         with TemporaryDirectory() as tmp:
             (Path(tmp) / "secrets.json").write_text('{"slack_webhook_url": "https://hooks.example/abc"}')
