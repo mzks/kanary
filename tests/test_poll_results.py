@@ -86,6 +86,18 @@ class TestPollToTestEvaluateTest(unittest.TestCase):
         result = self.engine.test_evaluate("sum", {"inputs": {**a["inputs"], **b["inputs"]}})
         self.assertEqual((result["state"], result["message"]), ("FIRING", "sum 11.0"))
 
+    def test_the_answers_of_several_sources_as_test_poll_prints_them(self):
+        # kanaryctl test-poll a b prints {"polls": [a's answer, b's answer]}: each is read with
+        # its own status, so b's empty poll empties b's snapshot, as the poll itself would.
+        self.engine.evaluate_source("b", kanary.inputs(("t", 9.0, T0)), now=T0)
+        result = self.engine.test_evaluate("sum", {"polls": [self.engine.test_poll("a"), self.engine.test_poll("b")]})
+        self.assertEqual((result["state"], result["message"]), ("OK", "sum 4.0"))  # not 13.0: b's 9.0 is gone
+        self.engine.sources["b"].poll = lambda: kanary.inputs(("t", 7.0, T0))
+        result = self.engine.test_evaluate("sum", {"polls": [self.engine.test_poll("a"), self.engine.test_poll("b")]})
+        self.assertEqual((result["state"], result["message"]), ("FIRING", "sum 11.0"))
+        with self.assertRaisesRegex(ValueError, "payload.polls must be a list of test-poll answers"):
+            self.engine.test_evaluate("sum", {"polls": {"a": {}}})
+
     def test_an_empty_poll_is_an_empty_snapshot_of_its_source(self):
         self.engine.evaluate_source("b", kanary.inputs(("t", 9.0, T0)), now=T0)
         result = self.engine.test_evaluate("sum", {**self.engine.test_poll("b"), "inputs": {"a:t": {"value": 4.0}}})

@@ -26,6 +26,9 @@ from .store import build_store, lock_state_database
 
 logger = logging.getLogger("kanary.runtime")
 
+# The longest the silence scheduler sleeps before it looks at the wall clock again.
+SILENCE_RECHECK_SECONDS = 30.0
+
 DEFAULT_LOG_LEVEL = "INFO"
 LOG_LEVEL_CHOICES = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 AUTO_RELOAD_CHOICES = ("off", "dirty", "all")
@@ -272,11 +275,15 @@ class EngineRuntime:
             boundary = engine.next_silence_boundary()
             timeout = None
             if boundary is not None:
-                timeout = max(0.0, (boundary - datetime.now().astimezone()).total_seconds())
+                # A boundary is wall-clock time and a wait counts on a monotonic clock: waking
+                # every SILENCE_RECHECK_SECONDS catches a clock set forward or a host that slept.
+                timeout = min(SILENCE_RECHECK_SECONDS, max(0.0, (boundary - datetime.now().astimezone()).total_seconds()))
             if self._silence_wakeup.wait(timeout):
                 continue
             if self._stop_event.is_set():
                 return
+            if boundary is not None and datetime.now().astimezone() < boundary:
+                continue  # woken to look at the clock again: the boundary is still ahead
             engine.reconcile_silences()
 
     def reload_now_if_changed(self) -> bool:

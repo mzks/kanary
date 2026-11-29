@@ -7,6 +7,7 @@ from importlib import metadata as importlib_metadata
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import sys
 import textwrap
@@ -39,6 +40,7 @@ ANSI_COLORS = {
 }
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_BASE_URL = "http://127.0.0.1:8000"
 
 
 def _kanary_version() -> str:
@@ -75,7 +77,7 @@ def _main() -> int:
     )
     parser.add_argument(
         "--base-url",
-        default=os.environ.get("KANARY_API_URL", "http://127.0.0.1:8000"),
+        default=_default_base_url(),
         help="KANARY API base URL",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -165,8 +167,10 @@ def _main() -> int:
     reload_group.add_argument("--full", action="store_true")
     reload_parser.add_argument("--json", action="store_true", help="Print the answer as JSON")
 
-    test_poll_parser = subparsers.add_parser("test-poll", help="Poll one source and print the normalized payload")
-    test_poll_parser.add_argument("source_id")
+    test_poll_parser = subparsers.add_parser(
+        "test-poll", help="Poll sources and print what they return; several give {\"polls\": [...]}, which test-evaluate takes"
+    )
+    test_poll_parser.add_argument("source_id", nargs="+")
     test_poll_parser.add_argument("--json", action="store_true", help="Print raw JSON")
 
     test_evaluate_parser = subparsers.add_parser("test-evaluate", help="Dry-run one rule against a payload")
@@ -182,6 +186,13 @@ def _main() -> int:
     )
     test_evaluate_parser.add_argument("--now")
     test_evaluate_parser.add_argument("--json", action="store_true", help="Print raw JSON")
+
+    test_chain_parser = subparsers.add_parser(
+        "test-chain",
+        help="Print the commands that test a rule end to end: test-poll of the sources it reads "
+        "| test-evaluate | test-fire; run them with | sh, or edit them first",
+    )
+    test_chain_parser.add_argument("rule_id")
 
     test_fire_parser = subparsers.add_parser("test-fire", help="Send a synthetic event through the output pipeline")
     test_fire_parser.add_argument("rule_id")
@@ -423,11 +434,31 @@ def _main() -> int:
             return 0 if payload.get("status") == "reloaded" else 1
 
         if args.command == "test-poll":
-            payload = fetch_json(
-                f"{args.base_url}/test-poll/{quote(args.source_id, safe='')}",
-                method="POST",
-            )
-            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            polls = [
+                fetch_json(f"{args.base_url}/test-poll/{quote(source_id, safe='')}", method="POST")
+                for source_id in args.source_id
+            ]
+            # Each source's answer as it is: test-evaluate reads each with its own status.
+            print_json(polls[0] if len(polls) == 1 else {"polls": polls})
+            return 0
+
+        if args.command == "test-chain":
+            plugins = fetch_json(f"{args.base_url}/plugins").get("plugins", [])
+            rules = {plugin["plugin_id"]: plugin for plugin in plugins if plugin.get("type") == "rule"}
+            rule = rules.get(args.rule_id)
+            if rule is None:
+                return report_unknown_id("rule", args.rule_id, sorted(rules), file=sys.stderr)
+            sources = list(rule.get("resolved_sources") or [])
+            if not sources and rule.get("inputs"):
+                print(
+                    f"kanaryctl: rule {args.rule_id!r} reads no loaded source ({', '.join(rule['inputs'])}): "
+                    "it is judged with no inputs",
+                    file=sys.stderr,
+                )
+            program = "kanaryctl"
+            if args.base_url != _default_base_url():
+                program += f" --base-url {shlex.quote(args.base_url)}"
+            print(test_chain_commands(args.rule_id, sources, program=program))
             return 0
 
         if args.command == "test-evaluate":
@@ -472,13 +503,13 @@ def _main() -> int:
             body = _error_body(exc)
             print_json({**body, "error": body.get("error") or str(exc), "http_status": exc.code})
         else:
-            print(f"kanaryctl: {exc}{_error_detail(exc)}")
+            print(f"kanaryctl: {exc}{_error_detail(exc)}", file=_error_stream(args))
         return 1
     except (URLError, ValueError) as exc:
         if getattr(args, "json", False):
             print_json({"error": str(exc)})
         else:
-            print(f"kanaryctl: {exc}")
+            print(f"kanaryctl: {exc}", file=_error_stream(args))
         return 1
 
     return 1
@@ -577,11 +608,39 @@ def select_by_id(rows: list[dict], key: str, pattern: str) -> list[dict]:
     return [row for row in rows if row[key] == pattern]
 
 
-def report_unknown_id(kind: str, pattern: str, known: list[str]) -> int:
+def report_unknown_id(kind: str, pattern: str, known: list[str], *, file=None) -> int:
     close = difflib.get_close_matches(pattern, known, n=3, cutoff=0.8)
     hint = f"; did you mean {' or '.join(repr(item) for item in close)}?" if close else ""
-    print(f"kanaryctl: no {kind} {pattern!r}{hint}")
+    print(f"kanaryctl: no {kind} {pattern!r}{hint}", file=file or sys.stdout)
     return 1
+
+
+def test_chain_commands(rule_id: str, sources: list[str], *, program: str = "kanaryctl") -> str:
+    """test-poll of the rule's sources | test-evaluate | test-fire, one step per line.
+
+    test-poll of several sources prints each one's answer, and test-evaluate takes
+    them as they are: nothing is joined by hand. Without a source to poll, the rule
+    is judged with no inputs.
+    """
+    rule = shlex.quote(rule_id)
+    if sources:
+        steps = [
+            f"{program} test-poll {' '.join(shlex.quote(source) for source in sources)}",
+            f"{program} test-evaluate {rule} --payload-stdin",
+        ]
+    else:
+        steps = [f"{program} test-evaluate {rule} --payload-json {shlex.quote(json.dumps({'inputs': {}}))}"]
+    steps.append(f"{program} test-fire {rule} --evaluation-stdin")
+    return " \\\n  | ".join(steps)
+
+
+def _default_base_url() -> str:
+    return os.environ.get("KANARY_API_URL", DEFAULT_BASE_URL)
+
+
+def _error_stream(args: argparse.Namespace):
+    """stderr for test-chain, whose stdout is a command line to run; stdout otherwise, as always."""
+    return sys.stderr if getattr(args, "command", None) == "test-chain" else sys.stdout
 
 
 def _error_detail(exc: HTTPError) -> str:

@@ -83,7 +83,8 @@ A request body is a JSON object; anything else (not JSON, a list, a string) retu
 - `POST /test-evaluate/{rule_id}`
   Dry-runs one rule against an explicit payload and returns the normalized evaluation result.
   The payload is one of:
-  - an `inputs` object keyed by fully-qualified input names such as `postgres:temperature`, with `status`, `reason`, and `metadata` beside it if wanted. This is what `POST /test-poll/{source_id}` returns; for a rule that reads several sources, put the `inputs` of their test polls together. An input may also give `prev_value`, `prev_timestamp`, and `prev_metadata`. A `source_id` beside `inputs` is the source the payload is from: a name without `source_id:` is its input, and with no inputs the payload is an empty snapshot of that source. Without it, a rule that reads one source also takes names without `source_id:`, as in an alert's payload. The `channels` of KANARY before 0.8.0 are read like `inputs`.
+  - an `inputs` object keyed by fully-qualified input names such as `postgres:temperature`, with `status`, `reason`, and `metadata` beside it if wanted. This is what `POST /test-poll/{source_id}` returns. An input may also give `prev_value`, `prev_timestamp`, and `prev_metadata`. A `source_id` beside `inputs` is the source the payload is from: a name without `source_id:` is its input, and with no inputs the payload is an empty snapshot of that source. Without it, a rule that reads one source also takes names without `source_id:`, as in an alert's payload. The `channels` of KANARY before 0.8.0 are read like `inputs`.
+  - `{"polls": [...]}`: a list of `POST /test-poll/{source_id}` answers, as `kanaryctl test-poll` prints them for several sources. Each is read as the payload of its own source, with its `status`: an empty poll is an empty snapshot of that source, as the poll itself would be. This tests a rule that reads several sources.
   - for a rule with one input, `{"value": ..., "timestamp": ..., "prev_value": ...}`.
 
   Normal rule implementations should still prefer `ctx.value()`, `ctx.inputs()`, and related accessors.
@@ -155,13 +156,24 @@ Main subcommands:
   For legacy compatibility, `POST /reload` with an empty body still behaves like `--all`.
   Prints the status (`reloaded`, `partial`, or `reload_failed`) and a line for each plugin that was not applied or whose `init()` failed; exits with 1 unless the status is `reloaded`.
 - `test-poll`
-  Runs the source's `test_poll()` (on its own thread, between polls; not evaluated) and prints what it gave as JSON, with `source_id:input` names.
+  Runs the source's `test_poll()` (on its own thread, between polls; not evaluated) and prints what it gave as JSON, with `source_id:input` names. Several sources (`kanaryctl test-poll hv cooling`) print `{"polls": [...]}`, each source's answer as it is, which `test-evaluate` takes as a payload.
 - `test-evaluate`
   Dry-runs one rule against a payload from `--payload-json`, `--payload-file`, or `--payload-stdin`; the output of `test-poll` works as a payload.
   Use `--print-template` first if you want a canonical inputs-based payload skeleton.
 - `test-fire`
   Sends a synthetic alert event through the output pipeline and prints the dispatch summary as JSON. It goes ahead of queued events and waits up to 30 seconds; outputs that have not sent by then are listed in `pending_outputs`.
   Give `--state`, or `--evaluation-stdin` / `--evaluation-file` with the output of `test-evaluate`: the notification then shows the state, severity, message, and values the rule judged.
+- `test-chain`
+  Prints the commands that test one rule end to end, from the sources it reads to its outputs, and runs nothing:
+
+  ```bash
+  $ kanaryctl test-chain hv.without_cooling
+  kanaryctl test-poll cooling hv \
+    | kanaryctl test-evaluate hv.without_cooling --payload-stdin \
+    | kanaryctl test-fire hv.without_cooling --evaluation-stdin
+  ```
+
+  Run them with `kanaryctl test-chain RULE | sh`, or copy and change a step first: a `--payload-file` for the test poll, or `--state OK` for the evaluation. The last step sends a real `[TEST-FIRE]` notification; leave it out to see only the judgment and `would_emit_outputs`. A rule that reads no source is judged with no inputs (`--payload-json '{"inputs": {}}'`). A `--base-url` given to `test-chain` is in each command; errors go to stderr, so its stdout is only the commands.
 
 Common argument:
 
@@ -178,6 +190,7 @@ kanaryctl test-evaluate sqlite.value1.range --payload-json '{"inputs":{"sqlite:v
 kanaryctl test-fire sqlite.value1.range --state FIRING --reason "output check"
 kanaryctl test-poll sqlite | kanaryctl test-evaluate sqlite.value1.range --payload-stdin \
   | kanaryctl test-fire sqlite.value1.range --evaluation-stdin
+kanaryctl test-chain sqlite.value1.range | sh   # the same, with the sources found for you
 kanaryctl alerts sqlite.value1.range
 kanaryctl plugins sqlite --traceback
 kanaryctl ack sqlite.value1.stale --operator operator_name --reason "investigating"

@@ -83,7 +83,8 @@ request body は JSON object です。それ以外（JSON でないもの、list
 - `POST /test-evaluate/{rule_id}`
   明示した payload に対して 1 つの rule を dry-run し、normalized evaluation result を返します。
   payload は次のどれかです。
-  - `postgres:temperature` のような fully-qualified input name を key にした `inputs` object。必要なら `status`、`reason`、`metadata` を並べて書きます。`POST /test-poll/{source_id}` が返すのはこの形です。複数の source を読む rule では、それぞれの test poll の `inputs` を合わせます。input には `prev_value`、`prev_timestamp`、`prev_metadata` も書けます。`inputs` と並んだ `source_id` は payload の出どころの source です。`source_id:` の無い名前はその source の input になり、input が空ならその source の空の snapshot になります。`source_id` が無くても、source を 1 つだけ読む rule なら、alert の payload のように `source_id:` を省いた名前を受け付けます。0.8.0 より前の `channels` も `inputs` と同じに読みます。
+  - `postgres:temperature` のような fully-qualified input name を key にした `inputs` object。必要なら `status`、`reason`、`metadata` を並べて書きます。`POST /test-poll/{source_id}` が返すのはこの形です。input には `prev_value`、`prev_timestamp`、`prev_metadata` も書けます。`inputs` と並んだ `source_id` は payload の出どころの source です。`source_id:` の無い名前はその source の input になり、input が空ならその source の空の snapshot になります。`source_id` が無くても、source を 1 つだけ読む rule なら、alert の payload のように `source_id:` を省いた名前を受け付けます。0.8.0 より前の `channels` も `inputs` と同じに読みます。
+  - `{"polls": [...]}`: `POST /test-poll/{source_id}` の応答の list です。`kanaryctl test-poll` に複数の source を与えるとこの形で出ます。それぞれを、その source 自身の payload として `status` ごと読みます。空の poll はその source の空の snapshot になり、poll そのものと同じに扱われます。複数の source を読む rule の test に使います。
   - input が 1 つの rule なら `{"value": ..., "timestamp": ..., "prev_value": ...}`。
 
   通常の rule 実装では、`ctx.value()` や `ctx.inputs()` などの accessor を使ってください。
@@ -155,13 +156,24 @@ request body は JSON object です。それ以外（JSON でないもの、list
   status（`reloaded`、`partial`、`reload_failed`）と、適用できなかった plugin や `init()` が失敗した plugin ごとの行を表示します。status が `reloaded` でなければ終了コードは 1 です。
   reload した rule は、その source の最後の値ですぐに評価されます。閾値を変えたら次の値を待たずに反映されます。起動後まだ値を出していない source を読む rule は、値が来るまで待ちます。
 - `test-poll`
-  source の `test_poll()` を実行し（その source の thread で poll と poll の間に。評価には使いません）、その結果を `source_id:input` の名前で JSON 表示します。
+  source の `test_poll()` を実行し（その source の thread で poll と poll の間に。評価には使いません）、その結果を `source_id:input` の名前で JSON 表示します。複数の source を与えると（`kanaryctl test-poll hv cooling`）、各 source の応答をそのまま並べた `{"polls": [...]}` を出し、`test-evaluate` はこれを payload として受け付けます。
 - `test-evaluate`
   `--payload-json`, `--payload-file`, `--payload-stdin` のいずれかで与えた payload に対して 1 つの rule を dry-run します。`test-poll` の出力もそのまま payload になります。
   canonical な `inputs` payload を先に見たい時は `--print-template` を使います。
 - `test-fire`
   synthetic な alert event を output pipeline に流し、dispatch summary を JSON で表示します。queue で待っている event より先に送り、最大 30 秒待ちます。それまでに送れなかった output は `pending_outputs` に出ます。
   `--state` か、`test-evaluate` の出力を `--evaluation-stdin` / `--evaluation-file` で与えます。後者では、rule が判定した state、severity、message、値が通知に出ます。
+- `test-chain`
+  1 つの rule を、読む source から output まで通して試す command を表示します。何も実行しません:
+
+  ```bash
+  $ kanaryctl test-chain hv.without_cooling
+  kanaryctl test-poll cooling hv \
+    | kanaryctl test-evaluate hv.without_cooling --payload-stdin \
+    | kanaryctl test-fire hv.without_cooling --evaluation-stdin
+  ```
+
+  `kanaryctl test-chain RULE | sh` で実行するか、写して一部を変えてから実行します（test poll の代わりに `--payload-file`、判定を `--state OK` に、など）。最後の段は本物の `[TEST-FIRE]` 通知を送ります。判定と `would_emit_outputs` だけを見たいなら、その段を外します。source を読まない rule は input 無しで判定します（`--payload-json '{"inputs": {}}'`）。`test-chain` に与えた `--base-url` はそれぞれの command に入ります。error は stderr に出すので、stdout は command だけです。
 
 共通引数:
 
@@ -178,6 +190,7 @@ kanaryctl test-evaluate sqlite.value1.range --payload-json '{"inputs":{"sqlite:v
 kanaryctl test-fire sqlite.value1.range --state FIRING --reason "output check"
 kanaryctl test-poll sqlite | kanaryctl test-evaluate sqlite.value1.range --payload-stdin \
   | kanaryctl test-fire sqlite.value1.range --evaluation-stdin
+kanaryctl test-chain sqlite.value1.range | sh   # 同じことを、source を探すところから
 kanaryctl alerts sqlite.value1.range
 kanaryctl plugins sqlite --traceback
 kanaryctl ack sqlite.value1.stale --operator operator_name --reason "investigating"

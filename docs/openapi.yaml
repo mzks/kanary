@@ -959,17 +959,27 @@ components:
           type: object
           description: By input name (`source_id:name`; a name without `source_id:` is of `source_id`).
           additionalProperties: {$ref: "#/components/schemas/InputValue"}
+    PollPayloads:
+      type: object
+      description: Several test-poll answers, as kanaryctl test-poll prints them for several sources.
+      required: [polls]
+      properties:
+        polls:
+          type: array
+          items: {$ref: "#/components/schemas/PollPayload"}
     TestEvaluateRequest:
       type: object
       required: [payload]
       properties:
         payload:
           description: |
-            The output of POST /test-poll/{source_id} (the `inputs` of several put together for a
-            rule of several sources), or for a rule with one input `{"value": ..., "timestamp": ..., "prev_value": ...}`.
+            The output of POST /test-poll/{source_id}; `{"polls": [...]}`, a list of such outputs
+            (each read with its own status) for a rule of several sources; or for a rule with one
+            input `{"value": ..., "timestamp": ..., "prev_value": ...}`.
             The `channels` of KANARY before 0.8.0 are read like `inputs`.
           anyOf:
             - $ref: "#/components/schemas/PollPayload"
+            - $ref: "#/components/schemas/PollPayloads"
             - $ref: "#/components/schemas/InputValue"
         now: {$ref: "#/components/schemas/RequestTime", description: "The time of the evaluation; default: now."}
     TestEvaluation:

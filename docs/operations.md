@@ -120,6 +120,7 @@ kanaryctl history sqlite.value1.stale
 kanaryctl test-poll sqlite
 kanaryctl test-evaluate sqlite.value1.range --payload-file payload.json
 kanaryctl test-fire sqlite.value1.range --state FIRING --reason "output check"
+kanaryctl test-chain sqlite.value1.range
 kanaryctl reload --dirty
 kanaryctl reload --all
 kanaryctl reload --full

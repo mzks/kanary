@@ -1868,6 +1868,16 @@ class Engine:
             return self._overlay_test_source_payloads(rule, {resolved_sources[0]: {"current": normalized}}, now)
 
         normalized_payload = dict(payload)
+        if "polls" in normalized_payload:
+            # kanaryctl test-poll with several sources: each answer is read as the payload
+            # of its own source, its status included, as one test-poll answer is.
+            polls = normalized_payload["polls"]
+            if not isinstance(polls, list) or not all(isinstance(poll, Mapping) for poll in polls):
+                raise ValueError("payload.polls must be a list of test-poll answers")
+            grouped: dict[str, dict[str, dict[str, object]]] = {}
+            for poll in polls:
+                grouped.update(self._normalize_test_input_map_payload(rule, poll))
+            return self._overlay_test_source_payloads(rule, grouped, now)
         if "inputs" in normalized_payload or "channels" in normalized_payload:
             # test-evaluate-template, test-poll, or an alert's payload; "channels" is
             # how test-poll wrote it before 0.8.0.
@@ -1889,8 +1899,8 @@ class Engine:
 
         raise ValueError(
             "test payload must be one of: {'inputs': {'<source_id>:<input>': {'value': ...}}}, "
-            "which is also what test-poll prints; or, for a rule with one input, "
-            "{'value': ..., 'timestamp': ..., 'prev_value': ...}"
+            "which is also what test-poll prints; {'polls': [...]}, what it prints for several "
+            "sources; or, for a rule with one input, {'value': ..., 'timestamp': ..., 'prev_value': ...}"
         )
 
     def _overlay_test_source_payloads(

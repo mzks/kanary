@@ -12,11 +12,13 @@ import os
 from pathlib import Path
 import re
 import socket
+import subprocess
 import sys
 import tempfile
 import textwrap
 import threading
 import time
+import types
 import unittest
 from unittest import mock
 from urllib.error import HTTPError, URLError
@@ -538,6 +540,163 @@ class CtlJsonAndColorTest(unittest.TestCase):
             with self.subTest(isatty=isatty, no_color=no_color), mock.patch.object(kanaryctl.sys, "stdout", terminal), \
                     mock.patch.dict(os.environ, environ, clear=True):
                 self.assertEqual(kanaryctl.use_color(), colored)
+
+
+
+class CtlTestChainTest(unittest.TestCase):
+    PLUGINS = {"plugins": [
+        {"type": "rule", "plugin_id": "hv.without_cooling", "resolved_sources": ["cooling", "hv"],
+         "inputs": ["hv:ch0", "cooling:flow"]},
+        {"type": "rule", "plugin_id": "heartbeat", "resolved_sources": [], "inputs": []},
+        {"type": "rule", "plugin_id": "orphan", "resolved_sources": [], "inputs": ["gone:x"]},
+        {"type": "source", "plugin_id": "hv"},
+    ]}
+
+    def run_ctl(self, argv, *, error=None, base_url_env=None):
+        requested = []
+
+        def fake_fetch(url, method="GET", body=None):
+            requested.append(url)
+            if error is not None:
+                raise error
+            if url.endswith("/plugins"):
+                return self.PLUGINS
+            source_id = url.rsplit("/", 1)[1]
+            return {"source_id": source_id, "status": "ok", "inputs": {f"{source_id}:v": {"value": 1}}}
+
+        environ = {key: value for key, value in os.environ.items() if key != "KANARY_API_URL"}
+        if base_url_env:
+            environ["KANARY_API_URL"] = base_url_env
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, environ, clear=True), mock.patch.object(kanaryctl, "fetch_json", fake_fetch), \
+                mock.patch.object(sys, "argv", ["kanaryctl", "--base-url", "http://kanary", *argv]), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = kanaryctl.main()
+        return code, out.getvalue(), err.getvalue(), requested
+
+    def test_test_poll_of_several_sources_prints_each_answer(self):
+        code, out, _, requested = self.run_ctl(["test-poll", "hv", "cooling"])
+        self.assertEqual(requested, ["http://kanary/test-poll/hv", "http://kanary/test-poll/cooling"])
+        self.assertEqual((code, [poll["source_id"] for poll in json.loads(out)["polls"]]), (0, ["hv", "cooling"]))
+        code, out, _, _ = self.run_ctl(["test-poll", "hv"])
+        self.assertEqual(json.loads(out), {"source_id": "hv", "status": "ok", "inputs": {"hv:v": {"value": 1}}})
+
+    def test_the_commands_for_a_rule_poll_the_sources_it_reads(self):
+        code, out, err, _ = self.run_ctl(["test-chain", "hv.without_cooling"], base_url_env="http://kanary")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out, (
+            "kanaryctl test-poll cooling hv \\\n"
+            "  | kanaryctl test-evaluate hv.without_cooling --payload-stdin \\\n"
+            "  | kanaryctl test-fire hv.without_cooling --evaluation-stdin\n"
+        ))
+        # A --base-url of its own goes into each command, which would use the default otherwise.
+        code, out, _, _ = self.run_ctl(["test-chain", "hv.without_cooling"])
+        self.assertEqual(out.count("kanaryctl --base-url http://kanary "), 3)
+
+    def test_a_rule_without_a_source_is_judged_with_no_inputs(self):
+        code, out, err, _ = self.run_ctl(["test-chain", "heartbeat"], base_url_env="http://kanary")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out, (
+            "kanaryctl test-evaluate heartbeat --payload-json '{\"inputs\": {}}' \\\n"
+            "  | kanaryctl test-fire heartbeat --evaluation-stdin\n"
+        ))
+        code, out, err, _ = self.run_ctl(["test-chain", "orphan"], base_url_env="http://kanary")
+        self.assertEqual(code, 0)
+        self.assertIn("--payload-json", out)
+        self.assertEqual(err, "kanaryctl: rule 'orphan' reads no loaded source (gone:x): it is judged with no inputs\n")
+
+    def test_what_goes_wrong_goes_to_stderr_not_into_the_commands(self):
+        code, out, err, _ = self.run_ctl(["test-chain", "hv.without_colling"])
+        self.assertEqual((code, out), (1, ""))
+        self.assertEqual(err, "kanaryctl: no rule 'hv.without_colling'; did you mean 'hv.without_cooling'?\n")
+        code, out, err, _ = self.run_ctl(["test-chain", "hv.without_cooling"], error=URLError("refused"))
+        self.assertEqual((code, out, err), (1, "", "kanaryctl: <urlopen error refused>\n"))
+
+    def test_sh_runs_the_commands_through_to_an_output(self):
+        root = Path(tempfile.mkdtemp())
+        (root / "plugins").mkdir()
+        (root / "plugins" / "p.py").write_text(textwrap.dedent('''
+            from pathlib import Path
+            import kanary
+
+            SENT = Path(__file__).with_name("sent.txt")
+
+            @kanary.source(source_id="hv", interval=60)
+            class HV:
+                def poll(self):
+                    return {"ch0": 1500.0}
+
+            @kanary.source(source_id="cooling", interval=60)
+            class Cooling:
+                def poll(self):
+                    return kanary.no_data(reason="the pump controller gave nothing")
+
+            @kanary.rule(rule_id="hv.without_cooling", inputs=["hv:ch0", "cooling:flow"], tags=["t"])
+            class HVWithoutCooling(kanary.Rule):
+                def evaluate(self, ctx):
+                    flow = ctx.value("cooling:flow")
+                    return kanary.fire_if(ctx.value("hv:ch0") > 100 and flow is None, f"HV on, cooling flow {flow}")
+
+            @kanary.output(output_id="file")
+            class File(kanary.Output):
+                def emit(self, event):
+                    with SENT.open("a") as handle:
+                        handle.write(f"{event.current_state.value} {event.message}\\n")
+        '''))
+        logging.disable(logging.WARNING)
+        self.addCleanup(logging.disable, logging.NOTSET)
+        runtime = EngineRuntime(RuntimeConfig(rule_directories=[root / "plugins"], api_host="127.0.0.1", api_port=0))
+        runtime.start()
+        self.addCleanup(runtime.stop)
+        # "kanaryctl" as the commands name it: this checkout's, whatever is installed.
+        (root / "bin").mkdir()
+        wrapper = root / "bin" / "kanaryctl"
+        wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" -m kanary.ctl "$@"\n')
+        wrapper.chmod(0o755)
+        package_root = str(Path(kanary.__file__).resolve().parents[1])
+        env = {
+            **{key: value for key, value in os.environ.items() if not key.startswith("KANARY_")},
+            "PATH": f"{root / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}",
+            "PYTHONPATH": os.pathsep.join(filter(None, [package_root, os.environ.get("PYTHONPATH")])),
+            "KANARY_API_URL": f"http://127.0.0.1:{runtime.api._server.server_address[1]}",
+        }
+        chain = subprocess.run(["kanaryctl", "test-chain", "hv.without_cooling"], capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual((chain.returncode, chain.stderr), (0, ""))
+        self.assertTrue(chain.stdout.startswith("kanaryctl test-poll cooling hv"), chain.stdout)
+        ran = subprocess.run(["sh", "-c", chain.stdout], capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(json.loads(ran.stdout)["delivered_outputs"], ["file"])
+        self.assertIn("FIRING [TEST-FIRE] HV on, cooling flow None", (root / "plugins" / "sent.txt").read_text())
+
+
+class SilenceSchedulerClockTest(unittest.TestCase):
+    def test_a_clock_set_forward_does_not_leave_a_silence_boundary_waiting(self):
+        runtime = EngineRuntime(RuntimeConfig(rule_directories=[Path(tempfile.mkdtemp())], api_host="127.0.0.1", api_port=0))
+        self.addCleanup(runtime.api._server.server_close)
+        boundary = T0 + timedelta(hours=1)
+        reconciled = threading.Event()
+
+        class Clock(datetime):
+            current = T0
+
+            @classmethod
+            def now(cls, tz=None):
+                return cls.current
+
+        runtime.engine = types.SimpleNamespace(
+            next_silence_boundary=lambda: boundary if Clock.current < boundary else None,
+            reconcile_silences=reconciled.set,
+        )
+        with mock.patch("kanary.runtime.SILENCE_RECHECK_SECONDS", 0.05), mock.patch("kanary.runtime.datetime", Clock):
+            thread = threading.Thread(target=runtime._silence_boundary_loop, daemon=True)
+            thread.start()
+            self.assertFalse(reconciled.wait(0.3))  # an hour to go: it only looks at the clock again
+            Clock.current = T0 + timedelta(hours=2)  # the clock set forward, or the host back from sleep
+            self.assertTrue(reconciled.wait(2.0))
+            runtime._stop_event.set()
+            runtime._silence_wakeup.set()
+            thread.join(timeout=2.0)
+        self.assertFalse(thread.is_alive())
 
 
 if __name__ == "__main__":
