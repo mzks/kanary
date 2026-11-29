@@ -627,6 +627,40 @@ input には任意の Python object を入れられますが、rule が比べる
 
 `kanary.LogCountSource` は `patterns` の正規表現ごとに、前回の poll 以降に `path` に追記された行のうち一致した行数を出します。つまり `interval` が集計期間です。rotation や truncate の後は file の先頭から読みます。`copytruncate` で切り詰められた後に元の位置を超えて書き込まれた場合も、最後に読んだ数 byte を比べて検出します。`start_at_end = True` なら起動時点で file にあった内容は無視します。
 
+#### CSVSource
+
+`kanary.CSVSource` は、data logger などが書く CSV file の最後の完結した行を読み、その列を input にします:
+
+```python
+class Logger(kanary.CSVSource):
+    path = "/data/logger/*.csv"
+    skip_lines = 2                       # logger の型番と製造番号の行
+    columns = {"room_a": "CH1", "room_b": "CH2"}
+    timestamp_column = ["Date", "Time"]
+    timestamp_timezone = "UTC"
+```
+
+- `path` は 1 つの file か、glob pattern です。pattern なら一致した中で最も新しい file を読みます。相対 path は plugin file の隣として解決します。file が無ければ poll の失敗です。
+- 読むのは改行で終わる最後の行だけです。改行の無い行は書き込みの途中なので、次の poll まで待ちます。data の行がまだ無い file（rotation の直後で header だけ）では `kanary.no_update()` を返します。前の値が保たれ、それが続けば `StaleRule` が気付きます。
+- `skip_lines`: 表の前にある行の数です。
+- `delimiter`: 既定は `","` です。`"\t"`、`";"`、または `" "` も使えます。`" "` は空白と tab の連なりを 1 つの区切りとみなします（空白で桁を揃えた file）。`comma`、`tab`、`semicolon`、`space` とも書けます。引用符で囲んだ欄は CSV として読みます。
+- `encoding`: 既定は `"utf-8"` で、Excel が書く BOM は読み飛ばします。日本製 logger の Shift_JIS には `"cp932"` を使います。
+
+`columns` は、file に header の行があるかどうかも決めます:
+
+- input 名 → 列名の dict: `skip_lines` の次の行が header です。
+- 空（既定）: 同じく header があり、時刻の列以外のすべての列が列名のまま input になります。`:`、`*`、`?`、`[` を含む列名（`CH1 [degC]`）は rule がその名前で選べないので、その列があると poll が失敗し、dict で名前を付けるよう求めます。
+- list: header の行はありません。list は列に順に名前を付け、`None` の列は読みません。`skip_lines` の後の行はすべて data です: `columns = ["date", "time", None, "room_a", "room_b"]`。header のある file も、header を `skip_lines` に数えればこの書き方で読めます。同じ名前が 2 回ある header（`Time,CH1,Time,CH2`）は dict では指せないので、この書き方を使います。
+
+`timestamp_column` は時刻の列、または空白でその順につなぐ列の list です。`["Date", "Time"]` なら `2026/11/24` と `10:00:00` を `2026/11/24 10:00:00` として読みます。時刻として読むのはここに書いた列だけで、他の時刻らしい列（2 つ目の `Time`、`Elapsed`）は普通の列です。行の input はすべてこの時刻を持ちます。`None` なら file の更新時刻を使います。文字列は次のように読みます。
+
+- `timestamp_format`（`"%d.%m.%Y %H:%M"` のような `strptime` の形式）があれば、その形式で読みます。
+- 無ければ、日付の区切りに `/` も認める ISO 8601（`2026/11/24 10:00:00`、`2026-11-24T10:00:00+09:00`）か、数値なら unix time として読みます。それ以外の形、たとえば何通りにも読める `24.11.2026` や `11/24/2026` は poll が失敗し、`timestamp_format` を求めます。他の形は `parse_timestamp(text)` を override して読みます。
+
+time zone の無い時刻は `timestamp_timezone`（`kanary.to_timezone()` が読める形。`SQLWideSource` と同じ設定です）で、未設定ならこの host の local time として読みます。
+
+値は、`kanary.to_number()` が数値として読めれば（`ON` / `OFF` は 1 / 0、`50%` は 50）float になります。空の欄は値なしで、`metadata["error"]` が `"empty"` になります。それ以外の文字列、たとえば status の列の `"ALARM"` は、`ExpectedValueRule` で見られるよう文字列のまま残します。各 input の `metadata["column"]` は元の列名で、result の metadata には `path` と読んだ `line` が入ります。読めない時刻、行に無い列、header に無い列では poll が失敗します。header に無い列の message には区切った後の header が出るので、`delimiter`、`encoding`、`skip_lines` の間違いが分かります。
+
 #### HTTPJSONSource
 
 `kanary.HTTPJSONSource` は `url` を `headers` と `timeout` 付きで GET し、`fields`（input 名 → `data.sensors.0.value` のような dotted path）を数値の input にします。`fields` が空なら数値の葉をすべて使います。見つからない path と数値でない値は result の metadata に入ります。別の形の document は `select(document)` を override し、token は `init()` で環境変数から設定します。

@@ -1,6 +1,8 @@
-"""File helpers: FileSource, LogCountSource, and FileOutput (JSON Lines)."""
+"""File helpers: FileSource, LogCountSource, CSVSource, and FileOutput (JSON Lines)."""
 
+import codecs
 from collections.abc import Mapping
+import csv
 from datetime import datetime, timezone
 import glob
 import json
@@ -12,8 +14,8 @@ from typing import Any
 from ..models import AlertEvent, PollResult
 from ..output import Output, event_record
 from ..plugin_files import path_beside_plugin
-from ..source import Source, inputs
-from ..values import json_ready, to_number
+from ..source import Source, inputs, no_update
+from ..values import json_ready, to_datetime, to_number, to_timezone
 
 
 class FileSource(Source):
@@ -212,6 +214,257 @@ class LogCountSource(Source):
             return True
         handle.seek(self._offset - len(self._tail))
         return handle.read(len(self._tail)) == self._tail
+
+
+_DELIMITER_NAMES = {"comma": ",", "tab": "\t", "\\t": "\t", "semicolon": ";", "space": " ", "whitespace": " "}
+_UTF8_BOM = b"\xef\xbb\xbf"
+# Characters that select inputs (source:input, glob): a column named with one cannot
+# be picked by a rule under its own name.
+_SELECTOR_CHARS = ":*?["
+_LINE_METADATA_CHARS = 500
+
+
+class CSVSource(Source):
+    """Read the last complete line of a CSV file, such as a data logger writes.
+
+    ``path`` is one file, or a glob pattern for the newest matching file
+    (relative paths are next to the plugin file). The first ``skip_lines``
+    lines are not part of the table. ``columns`` names the inputs:
+
+    - a dict of input name -> column name: the next line is the header
+    - empty: the same header, and every column but the timestamp columns,
+      under its own name
+    - a list: the file has no header line; the list names the columns in
+      order (None skips one), and every line after skip_lines is data
+
+    ``timestamp_column`` is a column, or a list of columns joined with a space
+    in that order (["Date", "Time"]); None takes the file's modification
+    time. The text is read with ``timestamp_format`` (strptime) when set, else
+    as ISO 8601 with "/" allowed in the date (2026/11/24 10:00:00), else as
+    unix time; override parse_timestamp() for anything else. A time without a
+    time zone is in ``timestamp_timezone``, or this host's local time.
+
+    A number (as kanary.to_number() reads it: "ON" is 1) becomes a float, an
+    empty field has no value, and other text is kept as it is. A last line
+    without a newline is still being written and is not read; a file with no
+    data line yet gives kanary.no_update().
+    """
+
+    path: str | None = None
+    columns: dict[str, str] | list[str | None] = {}
+    timestamp_column: str | list[str] | None = None
+    timestamp_format: str | None = None
+    # Times without a time zone are in this zone ("UTC", "Asia/Tokyo", "+09:00");
+    # None means this host's local time.
+    timestamp_timezone: str | None = None
+    skip_lines: int = 0
+    delimiter: str = ","
+    encoding: str = "utf-8"
+
+    def poll(self) -> PollResult:
+        self._check_settings()
+        path = self.find_file()
+        has_header = isinstance(self.columns, Mapping)
+        metadata: dict[str, Any] = {"path": str(path)}
+        with path.open("rb") as handle:
+            head = self._head(handle, self.skip_lines + (1 if has_header else 0))
+            if head is None:
+                what = "header" if has_header else "data"
+                return no_update(reason=f"no complete {what} line yet", metadata=metadata)
+            raw = _last_complete_line(handle, handle.tell())
+            modified = datetime.fromtimestamp(os.fstat(handle.fileno()).st_mtime, tz=timezone.utc)
+        if raw is None:
+            return no_update(reason="no complete data line yet", metadata=metadata)
+        header = self.split_line(self._decode(head[-1])) if has_header else None
+        wanted, times = self._plan(header, len(head))
+        text = self._decode(raw)
+        fields = self.split_line(text)
+
+        def field(index: int, column: str) -> str:
+            if index >= len(fields):
+                raise ValueError(f"the line {_cut(text)!r} has {len(fields)} fields; column {column!r} is field {index + 1}")
+            return fields[index]
+
+        timestamp = modified
+        if times:
+            label = " + ".join(column for column, _ in times)
+            moment = " ".join(field(index, column) for column, index in times).strip()
+            if not moment:
+                raise ValueError(f"{label} is empty in the line {_cut(text)!r}")
+            try:
+                timestamp = self.parse_timestamp(moment)
+            except (ValueError, OverflowError, OSError) as error:
+                hint = str(error) if self.timestamp_format else "set timestamp_format"
+                raise ValueError(f"{label}: cannot read {moment!r} as a time: {hint}") from None
+        items = []
+        for name, index, column in wanted:
+            value = field(index, column)
+            if value == "":
+                items.append((name, None, timestamp, {"column": column, "error": "empty"}))
+                continue
+            number = to_number(value)
+            items.append((name, value if number is None else number, timestamp, {"column": column}))
+        return inputs(items, metadata={**metadata, "line": _cut(text, _LINE_METADATA_CHARS)})
+
+    def find_file(self) -> Path:
+        """The file to read: path, or the newest file that matches it."""
+        if not self.path:
+            raise ValueError(f"{type(self).__name__}.path is not set")
+        path = path_beside_plugin(self, self.path)
+        if not _is_pattern(str(self.path)):
+            return path
+        matches = [Path(match) for match in glob.glob(str(path), recursive=True)]
+        matches = [match for match in matches if match.is_file()]
+        if not matches:
+            raise FileNotFoundError(f"no file matches {path}")
+        return max(matches, key=lambda match: match.stat().st_mtime)
+
+    def split_line(self, text: str) -> list[str]:
+        """The fields of one line, without the spaces around them."""
+        delimiter = self._delimiter()
+        if delimiter == " ":
+            return text.split()
+        return [part.strip() for part in next(csv.reader([text], delimiter=delimiter), [])]
+
+    def parse_timestamp(self, text: str) -> datetime:
+        """The time of a line, from the text of its timestamp column(s)."""
+        if self.timestamp_format:
+            moment: Any = datetime.strptime(text, self.timestamp_format)
+        else:
+            try:
+                moment = datetime.fromisoformat(text.replace("/", "-"))
+            except ValueError:
+                moment = float(text)  # unix time
+        return to_datetime(moment, naive_timezone=self.timestamp_timezone)
+
+    def _check_settings(self) -> None:
+        name = type(self).__name__
+        if not isinstance(self.columns, (Mapping, list, tuple)):
+            raise ValueError(f"{name}.columns must be a dict of input name -> column name, or a list of column names")
+        skip = self.skip_lines
+        if isinstance(skip, bool) or not isinstance(skip, int) or skip < 0:
+            raise ValueError(f"{name}.skip_lines must be a number of lines (0 or more), not {skip!r}")
+        if self.timestamp_timezone:
+            try:
+                to_timezone(self.timestamp_timezone)
+            except ValueError as error:
+                raise ValueError(f"{name}.timestamp_timezone: {error}") from None
+        self._delimiter()
+        self._timestamp_columns()
+
+    def _delimiter(self) -> str:
+        value = self.delimiter
+        if isinstance(value, str) and len(value) > 1:
+            value = _DELIMITER_NAMES.get(value.strip().lower(), value)
+        if isinstance(value, str) and len(value) == 1:
+            return value
+        raise ValueError(
+            f"{type(self).__name__}.delimiter must be one character such as ',', '\\t', ';', or ' ' "
+            f"(or comma, tab, semicolon, space), not {self.delimiter!r}"
+        )
+
+    def _timestamp_columns(self) -> list[str]:
+        value = self.timestamp_column
+        if value is None or value == "":
+            return []
+        if isinstance(value, str):
+            return [value]
+        if isinstance(value, (list, tuple)) and value and all(isinstance(column, str) and column for column in value):
+            return list(value)
+        raise ValueError(f"{type(self).__name__}.timestamp_column must be a column, a list of columns, or None")
+
+    def _head(self, handle: Any, count: int) -> list[bytes] | None:
+        """The first count lines (after a UTF-8 BOM), or None while one is incomplete."""
+        if codecs.lookup(self.encoding).name not in ("utf-8", "utf-8-sig") or handle.read(3) != _UTF8_BOM:
+            handle.seek(0)
+        lines = []
+        for _ in range(count):
+            line = handle.readline()
+            if not line.endswith(b"\n"):
+                return None
+            lines.append(line)
+        return lines
+
+    def _decode(self, raw: bytes) -> str:
+        return raw.decode(self.encoding, errors="replace").rstrip("\r\n")
+
+    def _plan(self, header: list[str] | None, header_line: int) -> tuple[list[tuple[str, int, str]], list[tuple[str, int]]]:
+        """(input name, field index, column) for each input, and (column, field index) for the time."""
+        name = type(self).__name__
+        time_columns = self._timestamp_columns()
+        if header is None:
+            listed = list(self.columns)
+            for column in listed:
+                if column is not None and (not isinstance(column, str) or not column):
+                    raise ValueError(f"{name}.columns: {column!r} is not a name; use a text name, or None to skip the column")
+            positions = {column: index for index, column in enumerate(listed) if column is not None}
+            if len(positions) != sum(column is not None for column in listed):
+                twice = next(column for column in positions if listed.count(column) > 1)
+                raise ValueError(f"{name}.columns: {twice!r} is listed twice")
+            for column in time_columns:
+                if column not in positions:
+                    raise ValueError(f"{name}.timestamp_column: {column!r} is not in columns {list(positions)}")
+            wanted = [(column, index, column) for column, index in positions.items() if column not in time_columns]
+            return wanted, [(column, positions[column]) for column in time_columns]
+
+        found: dict[str, list[int]] = {}
+        for index, column in enumerate(header):
+            found.setdefault(column, []).append(index)
+
+        def find(column: str, setting: str) -> int:
+            indexes = found.get(column)
+            if not indexes:
+                raise ValueError(
+                    f"{setting}: no column {column!r}; the header on line {header_line}, "
+                    f"split at {self._delimiter()!r}, has {header}"
+                )
+            if len(indexes) > 1:
+                numbers = ", ".join(str(index + 1) for index in indexes)
+                raise ValueError(
+                    f"column {column!r} appears {len(indexes)} times in the header (columns {numbers}); "
+                    "name the columns with a list in columns, and skip the header line with skip_lines"
+                )
+            return indexes[0]
+
+        times = [(column, find(column, f"{name}.timestamp_column")) for column in time_columns]
+        if self.columns:
+            wanted = [(str(key), find(str(column), f"{name}.columns"), str(column)) for key, column in self.columns.items()]
+            return wanted, times
+        wanted = []
+        for column in found:
+            if not column or column in time_columns:
+                continue
+            index = find(column, f"{name}.columns")
+            if any(char in column for char in _SELECTOR_CHARS):
+                raise ValueError(
+                    f"column {column!r} cannot be an input name as it is (':', '*', '?', and '[' select inputs); "
+                    f"name it in columns, such as {{'name': {column!r}}}"
+                )
+            wanted.append((column, index, column))
+        return wanted, times
+
+
+def _last_complete_line(handle: Any, start: int, block_size: int = 4096) -> bytes | None:
+    """The last non-blank line after byte ``start`` that ends with a newline."""
+    handle.seek(0, os.SEEK_END)
+    position = handle.tell()
+    data = b""
+    while position > start:
+        step = min(block_size, position - start)
+        position -= step
+        handle.seek(position)
+        data = handle.read(step) + data
+        lines = data[: data.rfind(b"\n") + 1].split(b"\n")[:-1]
+        if position > start:
+            lines = lines[1:]  # it may have begun before position
+        for line in reversed(lines):
+            if line.strip():
+                return line
+    return None
+
+
+def _cut(text: str, limit: int = 200) -> str:
+    return text if len(text) <= limit else text[:limit] + "…"
 
 
 class FileOutput(Output):

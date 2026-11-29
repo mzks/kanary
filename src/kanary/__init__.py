@@ -47,7 +47,7 @@ from .units import Hz, MHz, cps, day, format_rate, format_time, hour, kHz, micro
 # Ready-made plugin classes and tools (kanary/helpers).
 from .helpers.buffer import Buffer, Series
 from .helpers.command import CommandOutput, CommandSource, SSHCommandSource
-from .helpers.files import FileOutput, FileSource, LogCountSource
+from .helpers.files import CSVSource, FileOutput, FileSource, LogCountSource
 from .helpers.followups import OutputFollowups
 from .helpers.health import PluginHealthSource
 from .helpers.inbox import Inbox
@@ -171,6 +171,7 @@ __all__ = [
     "severity_label",
     "CommandOutput",
     "CommandSource",
+    "CSVSource",
     "SSHCommandSource",
     "FileOutput",
     "FileSource",

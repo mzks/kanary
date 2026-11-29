@@ -1407,6 +1407,92 @@ class FilesTest(HelperTestCase):
                 handle.write("WARN new content that is longer than before\nERROR again\n")
             self.assertEqual(counts(), {"errors": 1, "warn": 1})
 
+    @staticmethod
+    def csv_source(**settings):
+        return type("C", (kanary.CSVSource,), {"source_id": "c", **settings})()
+
+    def test_csv_source_reads_the_last_complete_line(self):
+        jst = timezone(timedelta(hours=9))
+        with TemporaryDirectory() as tmp:
+            older, newer = Path(tmp) / "log_1.csv", Path(tmp) / "log_2.csv"
+            older.write_text("Date,Time,CH1\n2026/11/23,09:00:00,1\n")
+            os.utime(older, (1_000_000_000, 1_000_000_000))
+            newer.write_bytes(
+                b"\xef\xbb\xbfLogger,GL240\nSerial,123\n"
+                b"Date,Time,CH1,CH2,Status\n"
+                b"2026/11/24,10:00:00,21.5,OFF,OK\n"
+                b"2026/11/24,10:01:00, 21.6 ,,ALARM\r\n\n"
+                b"2026/11/24,10:02"  # still being written
+            )
+            settings = {"path": str(Path(tmp) / "log_*.csv"), "skip_lines": 2,
+                        "timestamp_column": ["Date", "Time"], "timestamp_timezone": "Asia/Tokyo"}
+            result = self.csv_source(**settings).poll()
+            renamed = self.csv_source(**settings, columns={"room_a": "CH1"}).poll()
+            newer.write_text("Logger,GL240\nSerial,123\nDate,Time,CH1\n")  # rotated: no data line yet
+            os.utime(newer, (2_000_000_000, 2_000_000_000))
+            waiting = self.csv_source(**settings).poll()
+        values = {item.name: item.value for item in result.inputs}
+        self.assertEqual(values, {"CH1": 21.6, "CH2": None, "Status": "ALARM"})
+        self.assertEqual({item.timestamp for item in result.inputs}, {datetime(2026, 11, 24, 10, 1, tzinfo=jst)})
+        self.assertEqual({item.name: item.metadata for item in result.inputs}["CH2"], {"column": "CH2", "error": "empty"})
+        self.assertEqual(result.metadata, {"path": str(newer), "line": "2026/11/24,10:01:00, 21.6 ,,ALARM"})
+        self.assertEqual([(item.name, item.value, item.metadata) for item in renamed.inputs],
+                         [("room_a", 21.6, {"column": "CH1"})])
+        self.assertEqual((waiting.status, waiting.reason), ("no_update", "no complete data line yet"))
+
+    def test_csv_source_names_the_columns_of_a_file_without_header(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pairs.csv"
+            path.write_text("Time,CH1,Time,CH2\n2026-11-24T10:00:00+00:00,1.5,2026-11-24T10:00:01+00:00,2.5\n")
+            listed = self.csv_source(path=str(path), skip_lines=1, timestamp_column="t",
+                                     columns=["t", "ch1", None, "ch2"]).poll()
+            with self.assertRaisesRegex(ValueError, r"column 'Time' appears 2 times in the header \(columns 1, 3\); "
+                                                    "name the columns with a list in columns"):
+                self.csv_source(path=str(path), timestamp_column="Time").poll()
+            spaced = Path(tmp) / "spaced.dat"
+            spaced.write_text("1764000000   1.5\t2\n1764000060   1.6\t3\n")
+            unix = self.csv_source(path=str(spaced), delimiter="space", timestamp_column="t", columns=["t", "a"]).poll()
+            os.utime(spaced, (1_800_000_000, 1_800_000_000))
+            modified = self.csv_source(path=str(spaced), delimiter=" ", columns=["t", "a", "b"]).poll()
+        self.assertEqual([(item.name, item.value) for item in listed.inputs], [("ch1", 1.5), ("ch2", 2.5)])
+        self.assertEqual({item.timestamp for item in listed.inputs}, {datetime(2026, 11, 24, 10, 0, tzinfo=timezone.utc)})
+        self.assertEqual([(item.name, item.value) for item in unix.inputs], [("a", 1.6)])
+        self.assertEqual(unix.inputs[0].timestamp, datetime.fromtimestamp(1764000060, tz=timezone.utc))
+        self.assertEqual([(item.name, item.value) for item in modified.inputs], [("t", 1764000060.0), ("a", 1.6), ("b", 3.0)])
+        self.assertEqual(modified.inputs[0].timestamp, datetime.fromtimestamp(1_800_000_000, tz=timezone.utc))
+
+    def test_csv_source_says_what_it_cannot_read(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "log.csv"
+            path.write_text("Time;CH1 [degC];CH2\n24.11.2026 10:00;21.5;3\n")
+
+            def error(**settings):
+                with self.assertRaises((ValueError, FileNotFoundError)) as caught:
+                    self.csv_source(**{"path": str(path), "delimiter": ";", **settings}).poll()
+                return str(caught.exception)
+
+            self.assertEqual(error(timestamp_column="Time", columns={"ch1": "CH1 [degC]"}),
+                             "Time: cannot read '24.11.2026 10:00' as a time: set timestamp_format")
+            dated = self.csv_source(path=str(path), delimiter=";", timestamp_column="Time",
+                                    timestamp_format="%d.%m.%Y %H:%M", timestamp_timezone="UTC",
+                                    columns={"ch1": "CH1 [degC]"}).poll()
+            self.assertIn("cannot be an input name as it is", error(timestamp_column="Time", timestamp_format="%d.%m.%Y %H:%M"))
+            self.assertEqual(error(delimiter=",", columns={"ch1": "CH1"}),
+                             "C.columns: no column 'CH1'; the header on line 1, split at ',', "
+                             "has ['Time;CH1 [degC];CH2']")
+            self.assertEqual(error(columns=["time", "a", "b", "c"]),
+                             "the line '24.11.2026 10:00;21.5;3' has 3 fields; column 'c' is field 4")
+            self.assertIn("C.timestamp_column: 'time' is not in columns ['a']", error(columns=["a"], timestamp_column="time"))
+            self.assertIn("'a' is listed twice", error(columns=["a", "a"]))
+            self.assertIn("delimiter must be one character", error(delimiter=";;"))
+            self.assertIn("C.timestamp_timezone: unknown time zone 'Mars'", error(timestamp_timezone="Mars"))
+            self.assertIn("skip_lines must be a number of lines", error(skip_lines=-1))
+            self.assertIn("no file matches", error(path=str(Path(tmp) / "*.txt")))
+            self.assertEqual(error(path=None), "C.path is not set")
+            self.assertEqual(self.csv_source(path=str(path), skip_lines=5).poll().reason, "no complete header line yet")
+        self.assertEqual([(item.name, item.value) for item in dated.inputs], [("ch1", 21.5)])
+        self.assertEqual(dated.inputs[0].timestamp, datetime(2026, 11, 24, 10, 0, tzinfo=timezone.utc))
+
     def test_file_output_appends_json_lines_next_to_plugin(self):
         with TemporaryDirectory() as tmp:
             cls = type("O", (kanary.FileOutput,), {"output_id": "o", "path": "logs/alerts.jsonl"})

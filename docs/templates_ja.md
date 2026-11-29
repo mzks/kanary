@@ -16,6 +16,7 @@
 | source | [tcp](#tcp) | host:port に接続し、接続にかかった時間を出す。拒否や timeout なら値なし (TCPSource)。 |
 | source | [http-status](#http-status) | URL に request し、HTTP status code と応答時間を出す。例: API の health check (HTTPStatusSource)。 |
 | source | [file](#file) | file や glob pattern を見張る: ファイルの有無、最終更新からの時間、大きさ、個数、最終行の数値 (FileSource)。 |
+| source | [csv](#csv) | data logger などが書く CSV file の最新の行を読む (CSVSource)。 |
 | source | [http-json](#http-json) | JSON の API を GET し、path で選んだ値を数値にして出す (HTTPJSONSource)。 |
 | source | [prometheus](#prometheus) | Prometheus の /metrics page から series を読む。例: node_exporter や application の metrics (PrometheusSource)。 |
 | source | [slowdash](#slowdash) | SlowDash の channel の最新値をその点の時刻付きで読む。SlowDash が応答しない、channel の更新が止まった、channel が見つからない、で発報する (SlowDashSource)。 |
@@ -341,6 +342,60 @@ class MyFileSource(kanary.FileSource):
 #   class NoNewRun(kanary.RangeRule):
 #       high = 2 * kanary.hour
 #       missing_fires = True  # no matching file at all fires too
+```
+
+[目次へ](#目次)
+
+#### csv
+
+source · data logger などが書く CSV file の最新の行を読む (CSVSource)。
+
+```console
+$ kanary new -t csv my.csv
+```
+
+```python
+import kanary
+
+
+@kanary.source(source_id="my.csv", interval=1 * kanary.minute)
+class MyCsvSource(kanary.CSVSource):
+    description = "TODO: describe the logger and what its columns are."
+
+    # One file, or a glob pattern: the newest matching file (relative paths are next to
+    # this plugin file). Only its last complete line is read; a line without its newline
+    # is still being written and waits for the next poll.
+    path = "/data/logger/*.csv"  # TODO
+
+    # Lines before the table, such as the logger's model and serial number.
+    skip_lines = 0
+    # "," (default), "\t", ";", or " " for columns lined up with spaces.
+    delimiter = ","
+    # The text encoding; "cp932" for Shift_JIS from a Japanese logger.
+    encoding = "utf-8"
+
+    # The line after skip_lines is the header. Input name -> column name; leave it empty
+    # to read every column under its own name.
+    columns = {
+        "room_a": "CH1",  # TODO
+        "room_b": "CH2",
+    }
+    # A file without a header line: name its columns in order, None skips one, and every
+    # line after skip_lines is data:
+    #   columns = ["date", "time", None, "room_a", "room_b"]
+
+    # The column with the time, or several joined with a space in this order (a date
+    # column and a time column). None takes the file's modification time.
+    timestamp_column = ["Date", "Time"]  # TODO
+    # Read as ISO 8601 ("2026-11-24T10:00:00", "/" in the date is fine), or a number as
+    # unix time. Any other form needs its strptime format, e.g. "24.11.2026 10:00":
+    # timestamp_format = "%d.%m.%Y %H:%M"
+    # A time without a time zone is this host's local time; a logger clock on another
+    # zone ("UTC", "Asia/Tokyo", "+09:00"):
+    # timestamp_timezone = "UTC"
+
+    # Numbers become floats ("ON" / "OFF" become 1 / 0), an empty field has no value,
+    # and other text, such as a status column, stays text for an ExpectedValueRule.
 ```
 
 [目次へ](#目次)

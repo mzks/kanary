@@ -262,7 +262,7 @@ kanary new -t followups oncall --stdout
 kanary new --show ping
 ```
 
-- 一覧は BASIC（よく使う出発点で、helper class 1 つでほぼ設定だけ: `command`、`ping`、`tcp`、`http-status`、`file`、`http-json`、`prometheus`、`sql-wide`、`sql-long`、`http-push`、`mqtt`、`plugin-health`、`range`、`threshold`、`expected`、`stale`、`webhook`、`slack`、`mattermost`、`discord`、`ntfy`、`file-log`、`mail`、素の `source` / `rule` / `output`）と ADVANCED（使う場面が限られる helper、独自 logic、複数機能の組み合わせ: `ssh`、`log-count`、`push`、`buffered`、`trend`、`spike`、`frozen`、`remote`、`rate`、`difference`、`k-of-n`、`aggregate`、`count`、`multi-source`、`command-output`、`followups`、`delayed`、`quiet-hours`、`oncall`）に分かれています。
+- 一覧は BASIC（よく使う出発点で、helper class 1 つでほぼ設定だけ: `command`、`ping`、`tcp`、`http-status`、`file`、`csv`、`http-json`、`prometheus`、`sql-wide`、`sql-long`、`http-push`、`mqtt`、`plugin-health`、`range`、`threshold`、`expected`、`stale`、`webhook`、`slack`、`mattermost`、`discord`、`ntfy`、`file-log`、`mail`、素の `source` / `rule` / `output`）と ADVANCED（使う場面が限られる helper、独自 logic、複数機能の組み合わせ: `ssh`、`log-count`、`push`、`buffered`、`trend`、`spike`、`frozen`、`remote`、`rate`、`difference`、`k-of-n`、`aggregate`、`count`、`multi-source`、`command-output`、`followups`、`delayed`、`quiet-hours`、`oncall`）に分かれています。
 - `--show TEMPLATE` は何も書き出さずに template を表示します。全 template を目次付きで 1 ページにまとめたものが [docs/templates_ja.md](templates_ja.md) にあります。
 - template の実 file は `src/kanary/templates/` にあります。
 - `-o` には file か、末尾 `/` の directory を指定します。省略時は current directory の `<plugin_id>.py` です。PLUGIN_ID を `.py` で終えるとそれが file 名になり、拡張子を除いた部分が id になります。

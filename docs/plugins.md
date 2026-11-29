@@ -628,6 +628,40 @@ An entry can be a glob pattern such as `"/data/runs/*.root"` (`**` matches subfo
 
 `kanary.LogCountSource` reports, for each regular expression in `patterns`, how many new lines in `path` matched since the previous poll; `interval` is therefore the counting window. Rotation and truncation restart from the top of the file, including a `copytruncate` file that has already grown past the old position (detected by comparing the last bytes read), and `start_at_end = True` ignores what was in the file at startup.
 
+#### CSVSource
+
+`kanary.CSVSource` reads the last complete line of a CSV file, such as a data logger writes, and makes its columns inputs:
+
+```python
+class Logger(kanary.CSVSource):
+    path = "/data/logger/*.csv"
+    skip_lines = 2                       # the logger's model and serial number
+    columns = {"room_a": "CH1", "room_b": "CH2"}
+    timestamp_column = ["Date", "Time"]
+    timestamp_timezone = "UTC"
+```
+
+- `path` is one file, or a glob pattern for the newest matching file; a relative path is next to the plugin file. No file is a poll failure.
+- Only the last line that ends with a newline is read: a line without one is still being written and waits for the next poll. A file without a data line yet (just rotated, only the header) gives `kanary.no_update()`: the last values are kept, and a `StaleRule` notices when it lasts.
+- `skip_lines`: the lines before the table.
+- `delimiter`: `","` by default, or `"\t"`, `";"`, or `" "`, which takes any run of spaces and tabs as one (columns lined up with spaces); `comma`, `tab`, `semicolon`, and `space` work too. Quoted fields are read as in CSV.
+- `encoding`: `"utf-8"` by default, skipping the byte order mark Excel writes; `"cp932"` for Shift_JIS from a Japanese logger.
+
+`columns` also says whether the file has a header line:
+
+- a dict of input name to column name: the line after `skip_lines` is the header.
+- empty (the default): the same header, and every column but the timestamp columns becomes an input under its own name. A rule could not select a column named with `:`, `*`, `?`, or `[` (`CH1 [degC]`) by that name, so such a column fails the poll and asks for a dict.
+- a list: the file has no header line. The list names the columns in order, `None` skips one, and every line after `skip_lines` is data: `columns = ["date", "time", None, "room_a", "room_b"]`. A file with a header can be read this way too, by counting the header in `skip_lines`; this is for a header with a name twice (`Time,CH1,Time,CH2`), which a dict cannot point to.
+
+`timestamp_column` is the column with the time, or a list of columns joined with a space in that order: `["Date", "Time"]` reads `2026/11/24` and `10:00:00` as `2026/11/24 10:00:00`. Only the columns named here are read as times; other time-like columns (a second `Time`, `Elapsed`) are ordinary columns. Every input of the line gets that time. With `None`, the inputs get the file's modification time. The text is read
+
+- with `timestamp_format`, a `strptime` format such as `"%d.%m.%Y %H:%M"`, when it is set;
+- otherwise as ISO 8601 with `/` allowed in the date (`2026/11/24 10:00:00`, `2026-11-24T10:00:00+09:00`), or a number as unix time. Anything else, such as `24.11.2026` or `11/24/2026`, which can be read more than one way, fails the poll and asks for `timestamp_format`. Override `parse_timestamp(text)` for other forms.
+
+A time without a time zone is read in `timestamp_timezone` (as `kanary.to_timezone()` reads it, the same setting as in `SQLWideSource`), or as this host's local time.
+
+A value that is a number, as `kanary.to_number()` reads it (`ON` / `OFF` are 1 / 0, `50%` is 50), becomes a float; an empty field has no value (its `metadata["error"]` is `"empty"`); other text, such as a status column's `"ALARM"`, stays text for an `ExpectedValueRule`. Each input's `metadata["column"]` names its column, and the result's metadata has the `path` and the `line` read. A poll fails on a timestamp it cannot read, on a column the line does not have, and on a column the header does not have; that message lists the header as it was split, which shows a wrong `delimiter`, `encoding`, or `skip_lines`.
+
 #### HTTPJSONSource
 
 `kanary.HTTPJSONSource` GETs `url` with `headers` and a `timeout`, and maps `fields` (input name to dotted path such as `data.sensors.0.value`) to numeric inputs. With no `fields`, every numeric leaf is used. Missing paths and non-numeric values are listed in the result metadata. Override `select(document)` for other shapes, and set tokens from the environment in `init()`.
