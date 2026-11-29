@@ -8,8 +8,7 @@ WORKDIR /app
 COPY pyproject.toml README.md LICENSE ./
 COPY src ./src
 
-RUN python -m pip install --upgrade pip && \
-    python -m pip install .
+RUN python -m pip install .
 
 RUN mkdir -p /etc/kanary/plugins /var/lib/kanary
 

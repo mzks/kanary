@@ -15,7 +15,7 @@ import time
 import traceback
 from typing import Any, Callable
 
-from .api import ControlAPI, PollUnavailableError
+from .api import ControlAPI, PollUnavailableError, _installation_metadata
 from .constants import DEFAULT_VIEWER_TITLE
 from .dispatch import SHUTDOWN_DRAIN_SECONDS
 from .engine import HISTORY_DRAIN_SECONDS, Engine, source_initialized
@@ -160,7 +160,6 @@ class EngineRuntime:
         )
         self.engine.start(init_sources=False)  # each source's thread calls its init()
         self._publish_runtime_plugin_overlay()
-        logger.info("engine started with %d sources, %d rules, %d outputs", len(self.engine.sources), len(self.engine.rules), len(self.engine.outputs))
         self._sync_source_threads()
         self._rule_timer_thread = threading.Thread(target=self._rule_timer_loop, daemon=True)
         self._rule_timer_thread.start()
@@ -168,9 +167,31 @@ class EngineRuntime:
         self._silence_thread.start()
         self._api_thread = threading.Thread(target=self.api.start, daemon=True)
         self._api_thread.start()
-        logger.info("control API listening on %s:%d", self.config.api_host, self.config.api_port)
+        self._log_start()
         self._reload_thread = threading.Thread(target=self._watch_reload_loop, daemon=True)
         self._reload_thread.start()
+
+    def _log_start(self) -> None:
+        """What runs, where to reach it, and whether its state outlives a restart."""
+        engine = self.engine
+        about = _installation_metadata()
+        commit = f" (git {str(about['git_commit'])[:12]})" if about.get("git_commit") else ""
+        logger.info(
+            "KANARY %s%s started: %d sources, %d rules, %d outputs from %s",
+            about.get("version") or "unknown", commit,
+            len(engine.sources), len(engine.rules), len(engine.outputs),
+            ", ".join(str(directory) for directory in self.config.rule_directories),
+        )
+        host, port = self.api._server.server_address[:2]
+        viewer = f", viewer at http://{host}:{port}/viewer" if self.config.enable_default_viewer else ""
+        logger.info("control API listening on http://%s:%d%s", host, port, viewer)
+        if self.config.state_db_path is None:
+            logger.warning(
+                "no state database: acknowledgements, silences, and history are lost when KANARY stops "
+                "(--state-db or KANARY_SQLITE_PATH keeps them)"
+            )
+        else:
+            logger.info("state database %s", self.config.state_db_path)
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -526,7 +547,7 @@ class EngineRuntime:
             try:
                 new_engine.shutdown(terminate_sources=False)
             except Exception:
-                pass
+                logger.warning("stopping the engine that was not switched to failed", exc_info=True)
             old_engine.thaw()
             logger.error("full engine restart not done; the running engine goes on: %s", reason)
             return {"status": "reload_failed", "target": "full", "error": reason}
@@ -906,8 +927,8 @@ class EngineRuntime:
             if source_initialized(source):
                 try:
                     engine._terminate_source(source)
-                except Exception:
-                    pass
+                except Exception:  # init() comes next all the same
+                    logger.debug("terminate() of source %s before its init() again failed", source_id, exc_info=True)
             try:
                 engine._initialize_source(source)
             except Exception as exc:

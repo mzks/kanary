@@ -2,6 +2,7 @@ from collections.abc import Callable
 from copy import deepcopy
 import difflib
 import inspect
+import logging
 from typing import Any
 
 from .constants import ERROR, AlertState, Severity, TransitionKind, coerce_severity
@@ -11,6 +12,8 @@ from .schedule import every_seconds, parse_schedule
 from .units import parse_duration
 from .selectors import normalize_rule_inputs
 from .source import Source
+
+logger = logging.getLogger(__name__)
 
 _RULES: dict[str, type[Rule]] = {}
 _SOURCES: dict[str, type[Source]] = {}
@@ -183,8 +186,8 @@ def _known_attribute_names(cls: type[object], base: type[object]) -> set[str]:
         names.update(name for name in vars(klass) if not name.startswith("__"))
         try:
             names.update(inspect.get_annotations(klass))
-        except Exception:
-            pass
+        except Exception:  # annotations that cannot be read: the names of vars() still count
+            logger.debug("cannot read the annotations of %s", klass.__qualname__, exc_info=True)
     return names
 
 

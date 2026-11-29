@@ -132,6 +132,8 @@ kanaryctl silence-until --operator operator_name --start-at 2026-03-19T10:00:00+
 kanaryctl unsilence <silence_id> --operator operator_name
 ```
 
+Every command that shows or changes something takes `--json`: stdout is then the API's answer as JSON and nothing else, its `warnings` included (they go to stderr otherwise). An error is a JSON object with `error`, and `http_status` when the API answered. The exit status is the same either way: 1 for an error and for a reload not fully applied. Colors are used on a terminal only, and not when `NO_COLOR` is set.
+
 - `reload --dirty`
   Apply only `DISCOVERED`, `DIRTY`, and `PENDING_REMOVE` plugins.
 - `reload --all`

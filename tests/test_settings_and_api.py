@@ -1,5 +1,6 @@
 """Settings and requests written loosely (one name as a string, any case), cron schedules,
-request bodies that are not JSON objects, and the order of a rule's history."""
+request bodies that are not JSON objects, the order of a rule's history, and kanaryctl's
+JSON and colors."""
 
 import contextlib
 from datetime import datetime, timedelta, timezone
@@ -7,7 +8,10 @@ import http.client
 import io
 import json
 import logging
+import os
 from pathlib import Path
+import re
+import socket
 import sys
 import tempfile
 import textwrap
@@ -15,10 +19,12 @@ import threading
 import time
 import unittest
 from unittest import mock
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 import kanary
 from kanary import ctl as kanaryctl
+from kanary.api import MAX_REQUEST_BODY_BYTES
 from kanary.runtime import EngineRuntime, RuntimeConfig
 from kanary.schedule import parse_schedule
 from kanary.store import build_store
@@ -248,6 +254,60 @@ class ApiRequestTest(unittest.TestCase):
         status, answer = self.post("/test-fire/hv", json.dumps({"state": "firing"}).encode())
         self.assertEqual((status, answer["current_state"]), (200, "FIRING"))
 
+    def raw(self, request: bytes, port=None) -> bytes:
+        with socket.create_connection(("127.0.0.1", port or self.port), timeout=5) as sock:
+            sock.sendall(request)
+            chunks = []
+            while chunk := sock.recv(65536):
+                chunks.append(chunk)
+        return b"".join(chunks)
+
+    def test_a_negative_or_too_large_body_length_and_no_body(self):
+        negative = self.raw(b"POST /silences/duration HTTP/1.0\r\nContent-Length: -5\r\n\r\n")
+        self.assertTrue(negative.startswith(b"HTTP/1.0 400"), negative[:40])
+        self.assertIn(b"Content-Length must not be negative", negative)
+        large = self.raw(b"POST /alerts/hv/ack HTTP/1.0\r\nContent-Length: %d\r\n\r\n" % (MAX_REQUEST_BODY_BYTES + 1))
+        self.assertTrue(large.startswith(b"HTTP/1.0 413"), large[:40])
+        self.assertIn(b"at most 1048576 are taken", large)
+        # No body is an empty object: each endpoint says what it misses.
+        self.assertEqual(self.post("/alerts/hv/ack", b""), (400, {"error": "missing field: operator"}))
+        self.assertEqual(self.post("/reload", b""), (200, {"status": "reloaded"}))
+
+    def test_every_answer_has_the_safety_headers(self):
+        for method, path in (("GET", "/health"), ("GET", "/viewer"), ("GET", "/viewer/app.js"), ("GET", "/nope"),
+                             ("POST", "/reload")):
+            with self.subTest(path=path):
+                conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+                self.addCleanup(conn.close)
+                conn.request(method, path)
+                response = conn.getresponse()
+                response.read()
+                self.assertEqual(response.getheader("X-Content-Type-Options"), "nosniff")
+                self.assertEqual(response.getheader("Referrer-Policy"), "no-referrer")
+
+    def test_a_client_that_stops_sending_is_dropped(self):
+        with mock.patch("kanary.api.REQUEST_TIMEOUT_SECONDS", 0.2):
+            api = kanary.ControlAPI(engine_getter=lambda: self.engine, reload_callback=lambda body: {}, host="127.0.0.1", port=0)
+        thread = threading.Thread(target=api.start, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (api.shutdown(), thread.join(timeout=2.0)))
+        started = time.monotonic()
+        answer = self.raw(b"POST /reload HTTP/1.0\r\nContent-Length: 10\r\n\r\n{", port=api._server.server_address[1])
+        self.assertEqual(answer, b"")  # closed without an answer
+        self.assertLess(time.monotonic() - started, 3)
+
+
+class ViewerOfflineTest(unittest.TestCase):
+    def test_the_viewer_loads_nothing_from_elsewhere(self):
+        # It runs on networks without the internet: no CDN, font, or script from outside.
+        web = Path(kanary.__file__).parent / "web"
+        files = sorted(path for path in web.iterdir() if path.suffix in {".html", ".js", ".css"})
+        self.assertTrue({"index.html", "app.js", "styles.css"} <= {path.name for path in files})
+        for path in files:
+            text = path.read_text(encoding="utf-8")
+            urls = re.findall(r"(?:https?:)?//[A-Za-z0-9.-]+\.[A-Za-z]{2,}[^\s\"'<>)]*", text)
+            self.assertEqual([url for url in urls if not url.startswith("http://www.w3.org/")], [], path.name)
+
 
 class RuleHistoryOrderTest(unittest.TestCase):
     def test_newest_first_across_time_zones(self):
@@ -423,6 +483,61 @@ class CtlQuotingTest(unittest.TestCase):
                     contextlib.redirect_stdout(io.StringIO()):
                 kanaryctl.main()
         self.assertEqual(requested, ["http://kanary/history/a%2Fb%23c", "http://kanary/alerts/a%2Fb%23c/ack"])
+
+
+
+class CtlJsonAndColorTest(unittest.TestCase):
+    def run_ctl(self, argv, answer=None, error=None):
+        def fake_fetch(url, method="GET", body=None):
+            if error is not None:
+                raise error
+            return answer
+
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(kanaryctl, "fetch_json", fake_fetch), \
+                mock.patch.object(sys, "argv", ["kanaryctl", "--base-url", "http://kanary", *argv]), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = kanaryctl.main()
+        return code, out.getvalue(), err.getvalue()
+
+    def test_json_is_the_answer_with_its_warnings_and_nothing_else(self):
+        answer = {"status": "acked", "rule_id": "hv", "warnings": ["peer b did not get it"]}
+        self.assertEqual(self.run_ctl(["ack", "hv", "--operator", "op"], answer), (0, "acked\n", "warning: peer b did not get it\n"))
+        code, out, err = self.run_ctl(["ack", "hv", "--operator", "op", "--json"], answer)
+        self.assertEqual((code, json.loads(out), err), (0, answer, ""))
+        for argv in (["health"], ["unack", "hv", "--operator", "op"], ["silence-for", "--operator", "op", "--minutes", "5"],
+                     ["silence-until", "--operator", "op", "--start-at", "2026-11-29T10:00", "--end-at", "2026-11-29T11:00"],
+                     ["unsilence", "s1", "--operator", "op"], ["reload", "--dirty"]):
+            with self.subTest(argv=argv):
+                code, out, err = self.run_ctl([*argv, "--json"], {"status": "reloaded", "warnings": []})
+                self.assertEqual((code, json.loads(out), err), (0, {"status": "reloaded", "warnings": []}, ""))
+        code, out, _ = self.run_ctl(["reload", "--dirty", "--json"], {"status": "partial"})
+        self.assertEqual((code, json.loads(out)), (1, {"status": "partial"}))
+
+    def test_an_error_with_json_is_json(self):
+        def http_error(code, body):
+            return HTTPError("http://kanary/x", code, "error", None, io.BytesIO(body))
+
+        code, out, _ = self.run_ctl(["ack", "x", "--operator", "op", "--json"], error=http_error(404, b'{"error": "unknown rule"}'))
+        self.assertEqual((code, json.loads(out)), (1, {"error": "unknown rule", "http_status": 404}))
+        code, out, _ = self.run_ctl(["reload", "--full", "--json"], error=http_error(500, b'{"status": "reload_failed", "error": "busy"}'))
+        self.assertEqual((code, json.loads(out)), (1, {"status": "reload_failed", "error": "busy"}))
+        code, out, _ = self.run_ctl(["reload", "--full", "--json"], error=http_error(503, b""))
+        self.assertEqual((code, json.loads(out)), (1, {"error": "HTTP Error 503: error", "http_status": 503}))
+        code, out, _ = self.run_ctl(["health", "--json"], error=URLError("refused"))
+        self.assertEqual((code, json.loads(out)), (1, {"error": "<urlopen error refused>"}))
+        self.assertEqual(self.run_ctl(["health"], error=URLError("refused"))[:2], (1, "kanaryctl: <urlopen error refused>\n"))
+
+    def test_colors_on_a_terminal_only_and_not_with_no_color(self):
+        terminal = mock.Mock()
+        for isatty, no_color, colored in ((True, None, True), (True, "", True), (True, "1", False), (False, None, False)):
+            terminal.isatty.return_value = isatty
+            environ = {key: value for key, value in os.environ.items() if key != "NO_COLOR"}
+            if no_color is not None:
+                environ["NO_COLOR"] = no_color
+            with self.subTest(isatty=isatty, no_color=no_color), mock.patch.object(kanaryctl.sys, "stdout", terminal), \
+                    mock.patch.dict(os.environ, environ, clear=True):
+                self.assertEqual(kanaryctl.use_color(), colored)
 
 
 if __name__ == "__main__":

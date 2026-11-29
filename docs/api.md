@@ -50,7 +50,7 @@ In JSON, a severity is its name (`"ERROR"`); the requests below accept a name in
 
 ### Write Endpoints
 
-A request body is a JSON object; anything else (not JSON, a list, a string) returns 400. The answers of ack, unack, and the silence endpoints have `warnings`: a silence target that matches nothing, or a peer that did not get an action forwarded to it (the local action holds all the same). An operator action that names an unknown rule or silence returns 404; one that does not apply to the alert as it is (acknowledging an alert that is not `FIRING`, unacknowledging one that is not acknowledged, cancelling a cancelled silence) returns 409. During `reload --full`, while one engine hands over to the next, ack, unack, and the silence endpoints return 503: try again a moment later. Each error reply has an `error` text.
+A request body is a JSON object; anything else (not JSON, a list, a string) returns 400, and one over 1 MiB returns 413. A client that stops sending its request for 15 seconds is disconnected. The answers of ack, unack, and the silence endpoints have `warnings`: a silence target that matches nothing, or a peer that did not get an action forwarded to it (the local action holds all the same). An operator action that names an unknown rule or silence returns 404; one that does not apply to the alert as it is (acknowledging an alert that is not `FIRING`, unacknowledging one that is not acknowledged, cancelling a cancelled silence) returns 409. During `reload --full`, while one engine hands over to the next, ack, unack, and the silence endpoints return 503: try again a moment later. Each error reply has an `error` text.
 
 - `POST /alerts/{rule_id}/ack`
   Acknowledges one `FIRING` alert (also one restored as `FIRING` after a restart).

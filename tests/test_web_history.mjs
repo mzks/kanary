@@ -127,3 +127,17 @@ function createContext() {
   assert.match(vm.runInContext(`restoredBadge({ restored: true })`, context), /before restart/);
   assert.equal(vm.runInContext(`restoredBadge({})`, context), "");
 }
+
+{
+  // A plugin's description is text: tags in it are shown, not rendered; its links are links.
+  const context = createContext();
+  const rows = JSON.parse(vm.runInContext(
+    `JSON.stringify(pluginInfoRows({ type: "source", state: "READY", description: "<b>pumps</b> see https://wiki.example/p" }))`,
+    context,
+  ));
+  const [, html, raw] = rows.find(([label]) => label === "Description");
+  assert.equal(raw, true);
+  assert.ok(html.includes("&lt;b&gt;pumps&lt;/b&gt;"), html);
+  assert.ok(!html.includes("<b>pumps"), html);
+  assert.ok(html.includes('href="https://wiki.example/p"'), html);
+}

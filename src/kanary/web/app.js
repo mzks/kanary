@@ -2300,7 +2300,7 @@ function formatAlertSilences(silences) {
 function pluginInfoRows(plugin) {
   const rows = [
     ["State", plugin.state, false],
-    ["Description", plugin.description || "-", true],
+    ["Description", renderLinkedText(plugin.description || "-"), true],
     ["Updated", plugin.last_updated_at ? formatDateTime(plugin.last_updated_at) : "-", false],
     ["File", plugin.definition_file || "-", false],
   ];

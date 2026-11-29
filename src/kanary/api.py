@@ -20,6 +20,11 @@ from .values import coerce_datetime, json_default, json_ready
 
 WEB_ROOT = Path(__file__).with_name("web")
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+# The largest request body taken; the biggest real one, a test-evaluate payload, is far smaller.
+MAX_REQUEST_BODY_BYTES = 1024 * 1024
+# How long a client may take to send its request: one that stops sending is dropped,
+# so it does not hold a thread of the API.
+REQUEST_TIMEOUT_SECONDS = 15.0
 
 
 class PollUnavailableError(RuntimeError):
@@ -63,6 +68,15 @@ class ControlAPI:
         reload_callback = self._reload_callback
 
         class Handler(BaseHTTPRequestHandler):
+            timeout = REQUEST_TIMEOUT_SECONDS
+
+            def end_headers(self) -> None:
+                # Every answer: a browser takes each as the type it says, and a link the viewer
+                # opens (a runbook) is not told the viewer's address.
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Referrer-Policy", "no-referrer")
+                super().end_headers()
+
             def do_GET(self) -> None:
                 request_path = self.path.split("?", 1)[0]
 
@@ -346,6 +360,9 @@ class ControlAPI:
             def do_POST(self) -> None:
                 try:
                     self._post()
+                except _BodyTooLarge as exc:  # raised before anything was read or written
+                    self.close_connection = True  # the body is not read
+                    self._write_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": str(exc)})
                 except _BadBody as exc:  # raised before anything was written
                     self._write_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
 
@@ -353,7 +370,7 @@ class ControlAPI:
                 engine = engine_getter()
 
                 if self.path == "/reload":
-                    payload = self._read_json_body(allow_empty=True)
+                    payload = self._read_json_body()
                     try:
                         result = reload_callback(payload)
                     except Exception as exc:
@@ -592,13 +609,20 @@ class ControlAPI:
                 self.end_headers()
                 self.wfile.write(body)
 
-            def _read_json_body(self, allow_empty: bool = False) -> dict:
-                """The JSON object of the request ({} without a body); _BadBody for anything else."""
+            def _read_json_body(self) -> dict:
+                """The JSON object of the request ({} without a body); _BadBody for anything else.
+
+                Each endpoint checks the fields it needs, so no body is an empty object here.
+                """
                 try:
                     length = int(self.headers.get("Content-Length") or "0")
                 except ValueError:
                     raise _BadBody("Content-Length must be a number") from None
-                if length <= 0:
+                if length < 0:
+                    raise _BadBody("Content-Length must not be negative")
+                if length > MAX_REQUEST_BODY_BYTES:
+                    raise _BodyTooLarge(f"the request body is {length} bytes; at most {MAX_REQUEST_BODY_BYTES} are taken")
+                if length == 0:
                     return {}
                 try:
                     body = json.loads(self.rfile.read(length).decode())
@@ -613,6 +637,10 @@ class ControlAPI:
 
 class _BadBody(ValueError):
     """A request body that is not a JSON object: the answer is 400."""
+
+
+class _BodyTooLarge(_BadBody):
+    """A request body over MAX_REQUEST_BODY_BYTES: the answer is 413."""
 
 
 def _silence_created(silence, warnings: list[str]) -> dict[str, object]:

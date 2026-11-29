@@ -81,7 +81,8 @@ def _main() -> int:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     subparsers.add_parser("help", help="Show this help message")
-    subparsers.add_parser("health", help="Show runtime health")
+    health_parser = subparsers.add_parser("health", help="Show runtime health")
+    health_parser.add_argument("--json", action="store_true", help="Print the answer as JSON")
 
     alerts_parser = subparsers.add_parser("alerts", help="Show current alerts, or one in full")
     alerts_parser.add_argument(
@@ -118,11 +119,13 @@ def _main() -> int:
     ack_parser.add_argument("rule_id")
     ack_parser.add_argument("--operator", required=True)
     ack_parser.add_argument("--reason")
+    ack_parser.add_argument("--json", action="store_true", help="Print the answer as JSON")
 
     unack_parser = subparsers.add_parser("unack", help="Remove acknowledgement from an alert")
     unack_parser.add_argument("rule_id")
     unack_parser.add_argument("--operator", required=True)
     unack_parser.add_argument("--reason")
+    unack_parser.add_argument("--json", action="store_true", help="Print the answer as JSON")
 
     silence_for_parser = subparsers.add_parser("silence-for", help="Create a silence for a duration")
     silence_for_parser.add_argument("--operator", required=True)
@@ -133,6 +136,7 @@ def _main() -> int:
     silence_for_parser.add_argument("--rule", action="append", default=[])
     silence_for_parser.add_argument("--tag", action="append", default=[])
     silence_for_parser.add_argument("--reason")
+    silence_for_parser.add_argument("--json", action="store_true", help="Print the answer as JSON")
 
     silence_until_parser = subparsers.add_parser("silence-until", help="Create a silence for a time window")
     silence_until_parser.add_argument("--operator", required=True)
@@ -143,11 +147,13 @@ def _main() -> int:
     silence_until_parser.add_argument("--rule", action="append", default=[])
     silence_until_parser.add_argument("--tag", action="append", default=[])
     silence_until_parser.add_argument("--reason")
+    silence_until_parser.add_argument("--json", action="store_true", help="Print the answer as JSON")
 
     unsilence_parser = subparsers.add_parser("unsilence", help="Cancel an existing silence")
     unsilence_parser.add_argument("silence_id")
     unsilence_parser.add_argument("--operator", required=True)
     unsilence_parser.add_argument("--reason")
+    unsilence_parser.add_argument("--json", action="store_true", help="Print the answer as JSON")
 
     reload_parser = subparsers.add_parser("reload", help="Apply discovered plugin changes or restart the engine")
     reload_group = reload_parser.add_mutually_exclusive_group(required=True)
@@ -157,6 +163,7 @@ def _main() -> int:
     reload_group.add_argument("--dirty", action="store_true")
     reload_group.add_argument("--all", action="store_true")
     reload_group.add_argument("--full", action="store_true")
+    reload_parser.add_argument("--json", action="store_true", help="Print the answer as JSON")
 
     test_poll_parser = subparsers.add_parser("test-poll", help="Poll one source and print the normalized payload")
     test_poll_parser.add_argument("source_id")
@@ -202,7 +209,10 @@ def _main() -> int:
 
         if args.command == "health":
             payload = fetch_json(f"{args.base_url}/health")
-            print_health(payload)
+            if args.json:
+                print_json(payload)
+            else:
+                print_health(payload)
             return 0
 
         if args.command == "alerts":
@@ -309,6 +319,9 @@ def _main() -> int:
                 method="POST",
                 body={"operator": args.operator, "reason": args.reason},
             )
+            if args.json:
+                print_json(payload)  # its warnings included
+                return 0
             print_warnings(payload)
             print(payload.get("status", "unknown"))
             return 0
@@ -319,6 +332,9 @@ def _main() -> int:
                 method="POST",
                 body={"operator": args.operator, "reason": args.reason},
             )
+            if args.json:
+                print_json(payload)  # its warnings included
+                return 0
             print_warnings(payload)
             print(payload.get("status", "unknown"))
             return 0
@@ -336,6 +352,9 @@ def _main() -> int:
                     "tags": args.tag,
                 },
             )
+            if args.json:
+                print_json(payload)
+                return 0
             print_warnings(payload)
             print_silence_window(payload)
             print(payload.get("silence_id", payload.get("status", "unknown")))
@@ -354,6 +373,9 @@ def _main() -> int:
                     "tags": args.tag,
                 },
             )
+            if args.json:
+                print_json(payload)
+                return 0
             print_warnings(payload)
             print_silence_window(payload)
             print(payload.get("silence_id", payload.get("status", "unknown")))
@@ -365,6 +387,9 @@ def _main() -> int:
                 method="POST",
                 body={"operator": args.operator, "reason": args.reason},
             )
+            if args.json:
+                print_json(payload)  # its warnings included
+                return 0
             print_warnings(payload)
             print(payload.get("status", "unknown"))
             return 0
@@ -386,9 +411,15 @@ def _main() -> int:
             except HTTPError as exc:
                 payload = _error_body(exc)  # a reload that was not (fully) applied says what and why
                 if "status" not in payload:
-                    print(f"kanaryctl: {exc}{': ' + payload['error'] if payload.get('error') else ''}")
+                    if args.json:
+                        print_json({**payload, "error": payload.get("error") or str(exc), "http_status": exc.code})
+                    else:
+                        print(f"kanaryctl: {exc}{': ' + payload['error'] if payload.get('error') else ''}")
                     return 1
-            print_reload_result(payload)
+            if args.json:
+                print_json(payload)
+            else:
+                print_reload_result(payload)
             return 0 if payload.get("status") == "reloaded" else 1
 
         if args.command == "test-poll":
@@ -437,13 +468,17 @@ def _main() -> int:
             print(json.dumps(payload, ensure_ascii=False, indent=2))
             return 0
     except HTTPError as exc:
-        print(f"kanaryctl: {exc}{_error_detail(exc)}")
+        if getattr(args, "json", False):  # stdout is JSON: the API's answer, with its status code
+            body = _error_body(exc)
+            print_json({**body, "error": body.get("error") or str(exc), "http_status": exc.code})
+        else:
+            print(f"kanaryctl: {exc}{_error_detail(exc)}")
         return 1
-    except URLError as exc:
-        print(f"kanaryctl: {exc}")
-        return 1
-    except ValueError as exc:
-        print(f"kanaryctl: {exc}")
+    except (URLError, ValueError) as exc:
+        if getattr(args, "json", False):
+            print_json({"error": str(exc)})
+        else:
+            print(f"kanaryctl: {exc}")
         return 1
 
     return 1
@@ -553,6 +588,15 @@ def _error_detail(exc: HTTPError) -> str:
     """The API's own reason for an error answer, when it gave one."""
     error = _error_body(exc).get("error")
     return f": {error}" if error else ""
+
+
+def print_json(payload: dict) -> None:
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+
+
+def use_color() -> bool:
+    """Colors on a terminal only, and not with NO_COLOR set to anything (https://no-color.org)."""
+    return sys.stdout.isatty() and not os.environ.get("NO_COLOR")
 
 
 def print_warnings(payload: dict) -> None:
@@ -672,7 +716,7 @@ def print_alerts(payload: dict, *, width: int | None = None, wide: bool = False)
             cells.append((alert.get("definition_file") or "-", ""))
         cells.append((alert.get("message") or "", ""))
         rows.append(cells)
-    for line in render_table(headers, rows, colored=sys.stdout.isatty(), width=width):
+    for line in render_table(headers, rows, colored=use_color(), width=width):
         print(line)
     if any(alert.get("restored") for alert in alerts):
         print(RESTORED_NOTE)
@@ -700,7 +744,7 @@ def print_plugins(payload: dict, *, width: int | None = None, wide: bool = False
             cells.append((plugin.get("definition_file") or "-", ""))
         cells.append((plugin.get("last_error") or "", ""))
         rows.append(cells)
-    for line in render_table(headers, rows, colored=sys.stdout.isatty(), width=width):
+    for line in render_table(headers, rows, colored=use_color(), width=width):
         print(line)
 
 
@@ -745,7 +789,7 @@ def _when(value: str | None) -> str:
 
 def print_alert_detail(alert: dict, history: dict | None = None) -> None:
     state = alert["state"]
-    colored = sys.stdout.isatty()
+    colored = use_color()
     severity = severity_label(alert.get("severity"))
     print(f"{alert['rule_id']}  {colorize(state, state, colored=colored)}  "
           f"{colorize(severity, severity if state not in ('OK', WAITING) else '', colored=colored)}")
@@ -797,7 +841,7 @@ def print_alert_detail(alert: dict, history: dict | None = None) -> None:
 
 def print_plugin_detail(plugin: dict, *, traceback: bool = False) -> None:
     state = plugin["state"]
-    print(f"{plugin['type']} {plugin['plugin_id']}  {colorize(state, state.upper(), colored=sys.stdout.isatty())}")
+    print(f"{plugin['type']} {plugin['plugin_id']}  {colorize(state, state.upper(), colored=use_color())}")
     fields: list[tuple[str, object]] = []
     if plugin.get("description"):
         fields.append(("description", plugin["description"]))

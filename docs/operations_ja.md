@@ -113,6 +113,8 @@ kanaryctl unack sqlite.value1.stale --operator operator_name --reason "re-open"
 kanaryctl silence-for --operator operator_name --minutes 10 --rule 'sqlite.*'
 ```
 
+表示や操作をする command はどれも `--json` を受け付けます。このとき stdout は API の応答の JSON だけになり、`warnings` もその中に入ります（`--json` が無ければ stderr に出ます）。error は `error` を持つ JSON object で、API が応答した場合は `http_status` も入ります。終了 status はどちらでも同じで、error と、全部は適用されなかった reload は 1 です。色を付けるのは terminal に出すときだけで、`NO_COLOR` が設定されていれば付けません。
+
 - `reload --dirty`
   `DISCOVERED`, `DIRTY`, `PENDING_REMOVE` の plugin だけを適用します。
 - `reload --all`

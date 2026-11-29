@@ -16,7 +16,7 @@ info:
       read in the KANARY host's local time (`GET /health` gives `timezone` and `utc_offset`).
     - A severity is its name in answers (`"ERROR"`); requests take a name in any case, or its
       number (10, 20, 30, 40). An alert state in a request may be in any case (`"firing"`).
-    - A request body is a JSON object; anything else answers 400.
+    - A request body is a JSON object; anything else answers 400, and one over 1 MiB 413.
   license:
     name: MIT
 servers:

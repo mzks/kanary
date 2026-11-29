@@ -469,3 +469,20 @@ class OneProcessPerStateDatabaseTest(unittest.TestCase):
         self.assertFalse(lock.held)
         self.assertIn("No locks available", logs.output[0])
 
+    def test_the_start_says_what_runs_and_whether_its_state_is_kept(self):
+        logging.disable(logging.NOTSET)
+        for db, expected in (
+            (None, "WARNING:kanary.runtime:no state database: acknowledgements, silences, and history are lost when KANARY stops"),
+            (self.db, f"INFO:kanary.runtime:state database {self.db}"),
+        ):
+            with self.subTest(db=db):
+                runtime = self.runtime(db) if db else EngineRuntime(RuntimeConfig(rule_directories=[self.root / "plugins"], api_port=0))
+                with self.assertLogs("kanary.runtime", "INFO") as logs:
+                    runtime.start()
+                runtime.stop()
+                text = "\n".join(logs.output)
+                self.assertRegex(text, r"INFO:kanary.runtime:KANARY \S+ (\(git \w+\) )?started: 1 sources, 0 rules, 0 outputs from ")
+                port = runtime.api._server.server_address[1]
+                self.assertRegex(text, rf"control API listening on http://\S+:{port}, viewer at http://\S+:{port}/viewer")
+                self.assertIn(expected, text)
+

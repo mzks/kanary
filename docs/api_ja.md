@@ -50,7 +50,7 @@ JSON の severity は名前（`"ERROR"`）です。下の request は、大文�
 
 ### Write endpoints
 
-request body は JSON object です。それ以外（JSON でないもの、list、文字列）は 400 を返します。ack、unack、silence の endpoint の応答には `warnings` があります。何にも当たらない silence の対象や、転送した操作を受け取れなかった peer を知らせます（ローカルの操作はそれでも成立します）。存在しない rule や silence を指定した operator の操作は 404 を返します。その alert の今の状態には当てはまらない操作（`FIRING` でない alert の acknowledge、acknowledge されていない alert の unack、cancel 済みの silence の cancel）は 409 を返します。`reload --full` で engine が次の engine に引き継いでいる間は、ack、unack、silence の endpoint は 503 を返します。少し待ってからやり直してください。error の応答には `error` の文があります。
+request body は JSON object です。それ以外（JSON でないもの、list、文字列）は 400 を、1 MiB を超えるものは 413 を返します。request の送信が 15 秒止まった client は切断します。ack、unack、silence の endpoint の応答には `warnings` があります。何にも当たらない silence の対象や、転送した操作を受け取れなかった peer を知らせます（ローカルの操作はそれでも成立します）。存在しない rule や silence を指定した operator の操作は 404 を返します。その alert の今の状態には当てはまらない操作（`FIRING` でない alert の acknowledge、acknowledge されていない alert の unack、cancel 済みの silence の cancel）は 409 を返します。`reload --full` で engine が次の engine に引き継いでいる間は、ack、unack、silence の endpoint は 503 を返します。少し待ってからやり直してください。error の応答には `error` の文があります。
 
 - `POST /alerts/{rule_id}/ack`
   `FIRING` の alert を 1 つ acknowledge します（再起動の後に `FIRING` として復元された alert も含む）。
