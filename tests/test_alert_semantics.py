@@ -2,7 +2,6 @@
 for held rules, NaN inputs, and the severity an OK closes with."""
 
 from datetime import datetime, timedelta, timezone
-import json
 import math
 from pathlib import Path
 import tempfile

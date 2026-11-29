@@ -132,6 +132,17 @@ docker run --rm \
   kanary:local
 ```
 
+The container runs as the user `kanary` (UID and GID 1000), not as root, so the
+state directory must be writable by UID 1000. One created by a host user with
+UID 1000, the first user on most Linux hosts, already is; otherwise give it to
+that UID once with `sudo chown 1000:1000 state`. On a state directory it cannot
+write, Kanary stops at the start with `kanary: cannot open
+/var/lib/kanary/kanary.db.lock, the lock of the state database: Permission
+denied`. The plugin directory only needs to be readable, unless a plugin writes
+files next to itself (a `FileOutput` with a relative path). `--user` runs it as
+another user (`docker run --user 1234:1234`, `user: "1234:1234"` in Compose),
+and `--user 0:0` as root, as the images up to 0.8.0 did.
+
 When using the published image, replace `kanary:local` with
 `ghcr.io/mzks/kanary:latest`. For reproducible production deployments, pin a
 release tag such as `ghcr.io/mzks/kanary:0.8.0`.
@@ -169,12 +180,17 @@ docker run --rm \
 The published image has Kanary without the `plugins` extra. If a plugin needs
 additional modules in container deployments, such as `psycopg` for PostgreSQL,
 build a site-specific derived image from the Kanary base image. Do not rely on manually
-running `pip install` inside an already-running container.
+running `pip install` inside an already-running container. The image runs as
+`kanary`: switch to `root` for the install and back afterwards, so that the
+modules go where every user finds them (as `kanary`, pip puts them in its home,
+which a container run with another `--user` does not see).
 
 ```dockerfile
 FROM ghcr.io/mzks/kanary:0.8.0
 
+USER root
 RUN python -m pip install 'psycopg[binary]' psutil
+USER kanary
 ```
 
 Then mount the plugin directory as usual. Treat module additions as an image
@@ -192,7 +208,9 @@ cd docker-deploy
 ```dockerfile
 FROM ghcr.io/mzks/kanary:0.8.0
 
+USER root
 RUN python -m pip install 'psycopg[binary]' psutil
+USER kanary
 ```
 
 Build:
@@ -217,7 +235,9 @@ If plugin dependencies are collected in `requirements.txt`, you can also write:
 FROM ghcr.io/mzks/kanary:0.8.0
 
 COPY requirements.txt /tmp/requirements.txt
+USER root
 RUN python -m pip install -r /tmp/requirements.txt
+USER kanary
 ```
 
 ## Development Installation

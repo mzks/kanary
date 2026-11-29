@@ -20,7 +20,7 @@ import time
 import unittest
 from unittest import mock
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import urlopen
 
 import kanary
 from kanary import ctl as kanaryctl

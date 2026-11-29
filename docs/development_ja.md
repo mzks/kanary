@@ -12,7 +12,11 @@ uv sync
 
 ```bash
 uv run python -m unittest discover -s tests
+node --test tests/test_web_history.mjs  # viewer
+ruff check src tests                    # 間違いだけを見る。rule は pyproject.toml にある
 ```
+
+GitHub Actions（[`.github/workflows/tests.yml`](../.github/workflows/tests.yml)）が、`main` と `develop` への push と pull request のたびに、Python 3.11（対応する最も古い版）と 3.13 でこれらを流します。あわせて、wheel を空の環境に install して動かし、container image を build して root でない user で動かします。
 
 ## Lint
 

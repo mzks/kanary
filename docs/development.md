@@ -14,7 +14,11 @@ This creates `.venv` on the first run.
 
 ```bash
 uv run python -m unittest discover -s tests
+node --test tests/test_web_history.mjs  # the viewer
+ruff check src tests                    # mistakes only: the rules are in pyproject.toml
 ```
+
+GitHub Actions ([`.github/workflows/tests.yml`](../.github/workflows/tests.yml)) runs these on each push to `main` and `develop` and on each pull request, with Python 3.11 (the oldest supported) and 3.13. It also installs the wheel into an empty environment and runs it, and builds the container image and runs it as its non-root user.
 
 ## Lint
 

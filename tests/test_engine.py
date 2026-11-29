@@ -5680,6 +5680,24 @@ class CLIHelpersTest(unittest.TestCase):
         self.assertNotIn("class Template", combined_text)
         self.assertTrue(issubclass(combined.rules["my.range"], kanary.RangeRule))
 
+    def test_every_template_rule_evaluates(self) -> None:
+        # lint does not call evaluate(): a setting a rule checks only there (RangeRule's
+        # fire_when, say) would otherwise show first where the template is used.
+        self._restore_registries_after_test()
+        template_dir = Path(kanary.__file__).parent / "templates"
+        snapshot, report = kanary.RuleDirectoryLoader(template_dir).inspect()
+        self.assertEqual(report.errors, [])
+        engine = kanary.Engine(
+            source_registry=snapshot.sources, rule_registry=snapshot.rules, output_registry=snapshot.outputs
+        )
+        self.assertGreaterEqual(len(engine.rules), 15)
+        for rule_id in sorted(engine.rules):
+            with self.subTest(rule=rule_id):
+                payload = engine.test_evaluate_template(rule_id)["payload"]
+                result = engine.test_evaluate(rule_id, payload)  # an evaluate() that raises fails here
+                self.assertIn(result["state"], {"OK", "FIRING"})
+                self.assertTrue(result["message"])
+
     def test_new_file_policy(self) -> None:
         with TemporaryDirectory() as tmp:
             target = Path(tmp) / "mine.py"

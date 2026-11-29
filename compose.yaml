@@ -4,6 +4,8 @@ services:
     image: kanary:local
     ports:
       - "8000:8000"
+    # The container runs as UID 1000: ./state must be writable by it
+    # (sudo chown 1000:1000 state). user: "0:0" runs it as root.
     volumes:
       - ./plugins:/etc/kanary/plugins
       - ./state:/var/lib/kanary

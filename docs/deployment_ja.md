@@ -129,6 +129,17 @@ docker run --rm \
   kanary:local
 ```
 
+container は root ではなく user `kanary`（UID と GID は 1000）で動くので、state
+directory は UID 1000 が書き込める必要があります。UID 1000 の host user（多くの
+Linux host で最初に作る user）が作った directory ならそのまま書けます。そうでなければ、
+一度 `sudo chown 1000:1000 state` でその UID に渡してください。書き込めない state
+directory では、Kanary は起動時に `kanary: cannot open
+/var/lib/kanary/kanary.db.lock, the lock of the state database: Permission
+denied` と出して止まります。plugin directory は読めれば十分です。ただし plugin が
+自分の隣に file を書く場合（相対 path の `FileOutput` など）は書き込みも必要です。
+`--user` で別の user として動かせます（`docker run --user 1234:1234`、Compose では
+`user: "1234:1234"`）。`--user 0:0` なら、0.8.0 までの image と同じく root で動きます。
+
 公開済み image を使う場合は、`kanary:local` の代わりに
 `ghcr.io/mzks/kanary:latest` を指定できます。production deployment では、
 再現性のため `ghcr.io/mzks/kanary:0.8.0` のような release tag で pin するのが
@@ -168,12 +179,17 @@ docker run --rm \
 公開している image には `plugins` extra は入っていません。PostgreSQL 用の `psycopg`
 など、追加 module が必要な plugin を container で使う場合は、base image に対して
 site-specific な派生 image を作るのが自然です。container 起動後に手で `pip install`
-するのではなく、Dockerfile に明示するほうがよりよいです。
+するのではなく、Dockerfile に明示するほうがよりよいです。image は `kanary` で動くので、
+install の間だけ `root` に切り替えて、後で戻します。こうするとどの user からも見える
+場所に入ります（`kanary` のままだと pip はその home に入れるので、別の `--user` で
+動かした container からは見えません）。
 
 ```dockerfile
 FROM ghcr.io/mzks/kanary:0.8.0
 
+USER root
 RUN python -m pip install 'psycopg[binary]' psutil
+USER kanary
 ```
 
 その上で通常どおり plugin directory を mount します。module の追加は image の更新として
@@ -192,7 +208,9 @@ cd docker-deploy
 ```dockerfile
 FROM ghcr.io/mzks/kanary:0.8.0
 
+USER root
 RUN python -m pip install 'psycopg[binary]' psutil
+USER kanary
 ```
 
 build:
@@ -217,7 +235,9 @@ plugin 側 dependency をまとめた `requirements.txt` があるなら、次�
 FROM ghcr.io/mzks/kanary:0.8.0
 
 COPY requirements.txt /tmp/requirements.txt
+USER root
 RUN python -m pip install -r /tmp/requirements.txt
+USER kanary
 ```
 
 ## 開発用のインストール方法

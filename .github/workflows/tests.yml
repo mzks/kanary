@@ -1,0 +1,122 @@
+name: Tests
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    # The oldest Python KANARY supports, and the one of the container image.
+    name: Tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Python tests
+        run: python -m unittest discover -s tests
+        env:
+          PYTHONPATH: src
+      - name: Viewer tests
+        if: matrix.python == '3.13'
+        run: node --test tests/test_web_history.mjs
+
+  lint:
+    name: Ruff
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install ruff==0.17.6
+      - run: ruff check src tests
+
+  wheel:
+    # What pip installs: the templates and the viewer files must be in the wheel.
+    name: Installed from the wheel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Build the wheel and install it into an empty environment
+        run: |
+          python -m pip wheel --no-deps --wheel-dir dist .
+          python -m venv /tmp/venv
+          /tmp/venv/bin/pip install dist/kanary-*.whl
+          /tmp/venv/bin/pip list
+      - name: Run the installed commands
+        run: |
+          /tmp/venv/bin/kanary --version
+          /tmp/venv/bin/kanaryctl --version
+          /tmp/venv/bin/kanary new --list
+          mkdir -p /tmp/plugins
+          /tmp/venv/bin/kanary new -t csv ci.logger -o /tmp/plugins/
+          /tmp/venv/bin/kanary lint /tmp/plugins
+          /tmp/venv/bin/kanary /tmp/plugins --api-host 127.0.0.1 --api-port 8765 &
+          kanary_pid=$!
+          for i in $(seq 30); do
+            curl -fsS -o /dev/null http://127.0.0.1:8765/health && break
+            sleep 1
+          done
+          /tmp/venv/bin/kanaryctl --base-url http://127.0.0.1:8765 health
+          curl -fsS -o /dev/null http://127.0.0.1:8765/viewer
+          curl -fsS -o /dev/null http://127.0.0.1:8765/viewer/app.js
+          kill "$kanary_pid"
+
+  container:
+    # The image runs as UID 1000: it writes a state directory that UID owns, and
+    # stops with the reason on one it cannot write.
+    name: Container image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image
+        run: docker build -t kanary:ci .
+      - name: Run it on a state directory owned by UID 1000
+        run: |
+          mkdir -p plugins state
+          printf '%s\n' \
+            'import kanary' '' '' \
+            '@kanary.source(source_id="ci", interval=60)' \
+            'class CI:' \
+            '    def poll(self):' \
+            '        return {"up": 1}' > plugins/ci.py
+          sudo chown 1000:1000 state
+          docker run -d --name kanary -p 8000:8000 \
+            -v "$PWD/plugins:/etc/kanary/plugins:ro" -v "$PWD/state:/var/lib/kanary" kanary:ci
+          ok=0
+          for i in $(seq 30); do
+            if curl -fsS http://127.0.0.1:8000/health; then ok=1; break; fi
+            sleep 1
+          done
+          docker logs kanary
+          test "$ok" = 1
+          test "$(docker exec kanary id -u)" = 1000
+          test -f state/kanary.db
+          docker stop kanary
+      - name: Refuse a state directory it cannot write, saying why
+        run: |
+          mkdir -p readonly-state
+          if docker run --rm -v "$PWD/readonly-state:/var/lib/kanary" kanary:ci > out.txt 2>&1; then
+            cat out.txt
+            exit 1
+          fi
+          cat out.txt
+          grep -q "Permission denied" out.txt
