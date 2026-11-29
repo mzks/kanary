@@ -32,6 +32,17 @@ Basic policy:
 - restart the Kanary process after package additions or upgrades
 - this is not hot-reload
 
+Kanary itself needs nothing beyond the Python standard library. The `plugins`
+extra installs `psycopg`, which `SQLSource` needs for PostgreSQL:
+
+```bash
+pip install 'kanary[plugins]'
+uv tool install 'kanary[plugins]'
+```
+
+Other modules, such as `pymysql` for MySQL or `paho-mqtt` for `MQTTSource`, are
+added as below.
+
 If you install Kanary with `uv tool`, you can add extra dependencies at install
 time:
 
@@ -155,8 +166,9 @@ docker run --rm \
   kanary lint /etc/kanary/plugins
 ```
 
-If a plugin needs additional modules in container deployments, build a
-site-specific derived image from the Kanary base image. Do not rely on manually
+The published image has Kanary without the `plugins` extra. If a plugin needs
+additional modules in container deployments, such as `psycopg` for PostgreSQL,
+build a site-specific derived image from the Kanary base image. Do not rely on manually
 running `pip install` inside an already-running container.
 
 ```dockerfile
@@ -219,7 +231,7 @@ uv sync
 uv run python -m kanary ./demo
 ```
 
-Kanary currently requires Python `3.13` or newer.
+Kanary requires Python `3.11` or newer.
 
 ## Recommended Layout
 

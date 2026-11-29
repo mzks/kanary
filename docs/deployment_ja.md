@@ -32,6 +32,17 @@ admin が Kanary の実行環境にその module を追加で install します�
 - package 追加や upgrade の後は Kanary process を restart します
 - これは hot-reload の対象ではありません
 
+Kanary 自体は Python の標準 library 以外を必要としません。`plugins` extra を
+指定すると、`SQLSource` が PostgreSQL に使う `psycopg` が入ります。
+
+```bash
+pip install 'kanary[plugins]'
+uv tool install 'kanary[plugins]'
+```
+
+MySQL 用の `pymysql` や `MQTTSource` 用の `paho-mqtt` など、他の module は以下のように
+追加します。
+
 `uv tool` で入れる場合は、追加 dependency も install 時に一緒に指定できます。
 
 ```bash
@@ -154,7 +165,8 @@ docker run --rm \
   kanary lint /etc/kanary/plugins
 ```
 
-追加 module が必要な plugin を container で使う場合は、base image に対して
+公開している image には `plugins` extra は入っていません。PostgreSQL 用の `psycopg`
+など、追加 module が必要な plugin を container で使う場合は、base image に対して
 site-specific な派生 image を作るのが自然です。container 起動後に手で `pip install`
 するのではなく、Dockerfile に明示するほうがよりよいです。
 
@@ -219,7 +231,7 @@ uv sync
 uv run python -m kanary ./demo
 ```
 
-Kanary は Python `3.13` 以上を前提とします。
+Kanary は Python `3.11` 以上を前提とします。
 
 ## 推奨構成
 

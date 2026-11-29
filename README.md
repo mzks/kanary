@@ -27,7 +27,7 @@ If you use `uv`, this also works:
 ```bash
 uv tool install kanary
 ```
-Then `kanary` and `kanaryctl` executables will be installed.
+Then `kanary` and `kanaryctl` executables will be installed. Kanary needs Python 3.11 or newer and nothing beyond the standard library; `pip install 'kanary[plugins]'` also installs `psycopg`, which the SQL helpers need for PostgreSQL.
 
 Installing from a source checkout is still supported, but it should be treated as a development workflow:
 

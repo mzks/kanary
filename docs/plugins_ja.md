@@ -720,7 +720,7 @@ input `slowdash.missing` は点が得られなかった `channels` の項目の�
 
 決まった量をまとめて書き込むなら wide、量が多い・増減する・別々に書き込むなら long が向いています。
 
-- 接続: `database_type`（`"sqlite"`、`"postgresql"`、`"mysql"`。MariaDB も `"mysql"`）、`database`（SQLite は file path で、相対なら plugin file の隣。それ以外は database 名）、`host`、`port`、`user`、`password`（secret なので `password = os.environ.get("DB_PASSWORD")`）、`timeout`（接続と statement の timeout）。PostgreSQL は KANARY と一緒に入る `psycopg` を使います。MySQL には `pymysql` package が必要で、KANARY を動かす Python 環境に入れてください（[Deployment: plugin が追加 module を要求する場合](deployment_ja.md#plugin-が追加-module-を要求する場合)）。接続は autocommit で、poll が失敗すると通常の retry/reinit で再接続します。
+- 接続: `database_type`（`"sqlite"`、`"postgresql"`、`"mysql"`。MariaDB も `"mysql"`）、`database`（SQLite は file path で、相対なら plugin file の隣。それ以外は database 名）、`host`、`port`、`user`、`password`（secret なので `password = os.environ.get("DB_PASSWORD")`）、`timeout`（接続と statement の timeout）。PostgreSQL には `psycopg`（`pip install 'kanary[plugins]'` で入ります）、MySQL には `pymysql` package が必要で、KANARY を動かす Python 環境に入れてください（[Deployment: plugin が追加 module を要求する場合](deployment_ja.md#plugin-が追加-module-を要求する場合)）。接続は autocommit で、poll が失敗すると通常の retry/reinit で再接続します。
 - `SQLWideSource`: `table`、`timestamp_column`、`columns`（input 名 → column。空なら全 column）。最も新しい行を読みます: `SELECT ... ORDER BY timestamp_column DESC LIMIT 1`。
 - `SQLLongSource`: `table`、`name_column`、`value_column`、`timestamp_column`。name ごとに最も新しい行を読みます。`lookback` で最近の行だけを走査します。`names` で上流の名前 → input 名を対応させ、それ以外は無視します。
 

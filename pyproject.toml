@@ -11,10 +11,9 @@ license = "MIT"
 authors = [
     {name = "Keita Mizukoshi"},
 ]
-requires-python = ">=3.13"
-dependencies = [
-    "psycopg[binary]>=3.2",
-]
+requires-python = ">=3.11"
+# KANARY itself needs nothing beyond the standard library.
+dependencies = []
 keywords = ["monitoring", "alerting", "notifications", "reliability", "operations"]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -22,9 +21,19 @@ classifiers = [
     "Intended Audience :: System Administrators",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Topic :: System :: Monitoring",
     "Topic :: System :: Systems Administration",
+]
+
+[project.optional-dependencies]
+# Libraries that plugins import, as an example: pip install 'kanary[plugins]'. A library
+# your own plugins import is installed next to KANARY in the same way (docs/deployment.md:
+# When A Plugin Needs Additional Python Modules).
+plugins = [
+    "psycopg[binary]>=3.2",  # SQLSource with database_type = "postgresql"
 ]
 
 [project.urls]

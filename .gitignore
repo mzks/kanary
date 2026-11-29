@@ -196,6 +196,7 @@ cython_debug/
 *.db
 *.db-shm
 *.db-wal
+*.db.lock
 
 # PyPI configuration file
 .pypirc

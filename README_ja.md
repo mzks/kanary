@@ -19,7 +19,7 @@ pip install kanary
 uv tool install kanary
 ```
 
-`kanary` と `kanaryctl` の実行ファイルがインストールされます.
+`kanary` と `kanaryctl` の実行ファイルがインストールされます. Kanary は Python 3.11 以上で動き、標準 library 以外を必要としません。`pip install 'kanary[plugins]'` とすると、SQL の helper が PostgreSQL に使う `psycopg` も入ります。
 
 sourceからの実行は以下です。
 

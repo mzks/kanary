@@ -67,7 +67,7 @@ class SQLSource(Source):
             path = self.database if self.database == ":memory:" else path_beside_plugin(self, self.database)
             return sqlite3.connect(path, timeout=self.timeout, check_same_thread=False, isolation_level=None)
         if kind == "postgresql":
-            psycopg = _import("psycopg", "pip install 'psycopg[binary]'")
+            psycopg = _import("psycopg", "pip install 'psycopg[binary]', or 'kanary[plugins]'")
             return psycopg.connect(
                 host=self.host,
                 port=self.port or 5432,
