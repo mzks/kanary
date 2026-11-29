@@ -5,14 +5,24 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 import json
+import logging
+import os
 from pathlib import Path
+import socket
 import sqlite3
 import threading
 from typing import Any
 
+try:
+    import fcntl
+except ImportError:  # not POSIX
+    fcntl = None  # type: ignore[assignment]
+
 from .constants import AlertState, Severity, severity_name
 from .models import Acknowledgement, AlertEvent, Silence
 from .values import coerce_datetime, json_default, json_ready
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
@@ -1176,3 +1186,75 @@ def _silence_targets_rule(
     from fnmatch import fnmatch
 
     return any(fnmatch(rule_id, pattern) for pattern in silence_patterns) or bool(set(rule_tags).intersection(silence_tags))
+
+
+class StateDatabaseLockError(RuntimeError):
+    """The state database is in use by another process, or its lock cannot be opened."""
+
+
+class StateDatabaseLock:
+    """An exclusive lock on "<state database>.lock", held while this process uses the database.
+
+    Two processes on one database would both send the notifications and overwrite each
+    other's state, so the second one is refused. The operating system releases the lock
+    when the process ends, also when it crashes: a lock file left behind holds nothing.
+    It is not removed, since another process may be about to lock it. The path is
+    resolved first, so a symlink or a relative path to the same database finds it too.
+    """
+
+    def __init__(self, database: str | Path) -> None:
+        self.database = Path(database).expanduser().resolve()
+        self.path = self.database.with_name(self.database.name + ".lock")
+        self._fd: int | None = None
+
+    @property
+    def held(self) -> bool:
+        return self._fd is not None
+
+    def acquire(self) -> None:
+        if self._fd is not None:
+            return
+        if fcntl is None:
+            logger.warning("no file locks here: another KANARY on %s would not be refused", self.database)
+            return
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o644)
+        except OSError as exc:
+            raise StateDatabaseLockError(f"cannot open {self.path}, the lock of the state database: {exc.strerror or exc}") from None
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            holder = os.pread(fd, 300, 0).decode("utf-8", errors="replace").strip()
+            os.close(fd)
+            raise StateDatabaseLockError(
+                f"the state database {self.database} is in use by another KANARY"
+                + (f" ({holder})" if holder else "")
+                + ": two on one database would both send the notifications and overwrite each "
+                "other's state; stop it, or give this one its own --state-db"
+            ) from None
+        except OSError as exc:  # a file system without locks, such as some network file systems
+            os.close(fd)
+            logger.warning(
+                "cannot lock %s (%s): another KANARY on the same state database would not be refused",
+                self.path, exc.strerror or exc,
+            )
+            return
+        since = datetime.now().astimezone().isoformat(timespec="seconds")
+        os.ftruncate(fd, 0)
+        os.pwrite(fd, f"pid {os.getpid()} on {socket.gethostname()} since {since}\n".encode(), 0)
+        self._fd = fd
+
+    def release(self) -> None:
+        if self._fd is not None:
+            os.close(self._fd)  # closing it releases the lock
+            self._fd = None
+
+
+def lock_state_database(path: str | Path | None) -> StateDatabaseLock | None:
+    """Lock the state database at path for this process; None without a file database."""
+    if path is None or str(path) == ":memory:":
+        return None
+    lock = StateDatabaseLock(path)
+    lock.acquire()
+    return lock

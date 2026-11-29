@@ -22,7 +22,7 @@ from .engine import HISTORY_DRAIN_SECONDS, Engine, source_initialized
 from .loader import RuleDirectoryLoader, installed_file
 from .models import PluginStatus
 from .schedule import compiled_schedule
-from .store import build_store
+from .store import build_store, lock_state_database
 
 logger = logging.getLogger("kanary.runtime")
 
@@ -101,6 +101,8 @@ class EngineRuntime:
     def __init__(self, config: RuntimeConfig) -> None:
         self.config = config
         self.loader = RuleDirectoryLoader(config.rule_directories)
+        # Held until stop(), across reload --full: one process per state database.
+        self.state_db_lock = lock_state_database(config.state_db_path)
         self.store = build_store(config.state_db_path)
         self._stop_event = threading.Event()
         self._reload_thread: threading.Thread | None = None
@@ -124,16 +126,20 @@ class EngineRuntime:
         self._last_loader_error: str | None = None
         self._failed_signature: tuple[tuple[str, int], ...] | None = None  # the files that failed to load last
         self._last_loader_error_at: datetime | None = None
-        self.api = ControlAPI(
-            engine_getter=lambda: self.engine,
-            reload_callback=self.reload_now,
-            meta_getter=self.meta_payload,
-            test_poll_callback=self.test_poll,
-            host=config.api_host,
-            port=config.api_port,
-            enable_default_viewer=config.enable_default_viewer,
-            viewer_title=config.viewer_title,
-        )
+        try:
+            self.api = ControlAPI(
+                engine_getter=lambda: self.engine,
+                reload_callback=self.reload_now,
+                meta_getter=self.meta_payload,
+                test_poll_callback=self.test_poll,
+                host=config.api_host,
+                port=config.api_port,
+                enable_default_viewer=config.enable_default_viewer,
+                viewer_title=config.viewer_title,
+            )
+        except BaseException:  # the port is taken: this runtime never runs
+            self._release_state_db()
+            raise
 
     def start(self) -> None:
         snapshot = self.loader.load(exclude_patterns=self.config.exclude_plugins)
@@ -187,7 +193,12 @@ class EngineRuntime:
         if self.engine is not None:
             # Each source's thread terminated its own source (or does once its poll() returns).
             self.engine.shutdown(terminate_sources=False)
+        self._release_state_db()
         logger.info("engine stopped")
+
+    def _release_state_db(self) -> None:
+        if self.state_db_lock is not None:
+            self.state_db_lock.release()
 
     def run_forever(self) -> None:
         """Run until Ctrl-C (SIGINT) or SIGTERM (systemctl stop, kill), then stop cleanly.

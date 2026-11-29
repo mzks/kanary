@@ -131,6 +131,14 @@ SQLite 履歴を有効にするには `--state-db` か `KANARY_SQLITE_PATH` を�
 kanary ./plugins --state-db ./var/kanary.db
 ```
 
+1 つの state database を使う KANARY は 1 つだけです。2 つが同じ database を使うと、両方が通知を送り、互いの状態を上書きします。KANARY は動いている間、database の隣の `<state database>.lock`（`./var/kanary.db.lock`）に排他 lock を持ち続けます。`reload --full` の間も手放しません。同じ database を指定した 2 つ目の KANARY は、symlink や別の相対 path を通した場合も含めて、起動時に終了します:
+
+```text
+kanary: the state database /srv/var/kanary.db is in use by another KANARY (pid 1234 on daq01 since 2026-11-29T10:00:00+09:00): two on one database would both send the notifications and overwrite each other's state; stop it, or give this one its own --state-db
+```
+
+lock は process が終わると OS が外します。異常終了や kill の場合も同じです。そのため、残った `.lock` file は何も lock していません。消さずにそのまま置き、backup には含めなくて構いません。file lock の無い file system（一部の network file system）では、KANARY は警告を log に出し、lock なしで動きます。
+
 保存されるもの:
 
 - alert event。state change と severity transition を含みます

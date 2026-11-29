@@ -11,6 +11,7 @@ from . import scaffold
 from .constants import DEFAULT_VIEWER_TITLE
 from .loader import RuleDirectoryLoader
 from .runtime import AUTO_RELOAD_CHOICES, DEFAULT_LOG_LEVEL, LOG_LEVEL_CHOICES, EngineRuntime, RuntimeConfig
+from .store import StateDatabaseLockError
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 NEW_USAGE = "kanary new -t TEMPLATE PLUGIN_ID [-o PATH] [-a | --force | --stdout]"
@@ -333,6 +334,9 @@ def _main() -> int:
     )
     try:
         runtime = _build_runtime(args)
+    except StateDatabaseLockError as exc:
+        print(f"kanary: {exc}", file=sys.stderr)
+        return 1
     except OSError as exc:  # the API's port is taken, or the host is not this machine
         print(
             f"kanary: cannot listen on {args.api_host}:{args.api_port}: {exc.strerror or exc} "

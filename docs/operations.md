@@ -150,6 +150,14 @@ Enable SQLite history with `--state-db` or `KANARY_SQLITE_PATH`.
 kanary ./plugins --state-db ./var/kanary.db
 ```
 
+One KANARY uses a state database at a time: two would both send the notifications and overwrite each other's state. While it runs, KANARY holds an exclusive lock on `<state database>.lock` next to it (`./var/kanary.db.lock`), also across `reload --full`. A second KANARY given the same database, also through a symlink or another relative path, exits at the start:
+
+```text
+kanary: the state database /srv/var/kanary.db is in use by another KANARY (pid 1234 on daq01 since 2026-11-29T10:00:00+09:00): two on one database would both send the notifications and overwrite each other's state; stop it, or give this one its own --state-db
+```
+
+The operating system releases the lock when the process ends, also when it crashes or is killed, so the `.lock` file left behind holds nothing: leave it, and leave it out of backups. On a file system without file locks (some network file systems) KANARY logs a warning and runs without the lock.
+
 Stored data:
 
 - alert events, including state changes and severity transitions

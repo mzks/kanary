@@ -1,21 +1,25 @@
 """A state database that cannot be written, a restart that brings each rule's own judgment
-back, and a reload during which evaluations wait."""
+back, a reload during which evaluations wait, and one process per state database."""
 
 from datetime import datetime, timedelta, timezone
+import errno
 import logging
 import os
 from pathlib import Path
+import re
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import textwrap
 import threading
 import time
 import unittest
+from unittest import mock
 
 import kanary
 from kanary.runtime import EngineRuntime, RuntimeConfig
-from kanary.store import build_store
+from kanary.store import StateDatabaseLockError, build_store, lock_state_database
 
 T0 = datetime(2026, 11, 22, 12, 0, tzinfo=timezone.utc)
 
@@ -383,3 +387,85 @@ class ReloadBoundaryTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OneProcessPerStateDatabaseTest(unittest.TestCase):
+    def setUp(self):
+        logging.disable(logging.WARNING)
+        self.addCleanup(logging.disable, logging.NOTSET)
+        self.root = Path(tempfile.mkdtemp())
+        (self.root / "plugins").mkdir()
+        (self.root / "plugins" / "p.py").write_text(textwrap.dedent('''
+            import kanary
+
+            @kanary.source(source_id="s", interval=60)
+            class S:
+                def poll(self):
+                    return {"v": 1}
+        '''))
+        self.db = self.root / "state.db"
+
+    def runtime(self, db=None):
+        return EngineRuntime(RuntimeConfig(rule_directories=[self.root / "plugins"], api_port=0, state_db_path=db or self.db))
+
+    def in_use(self, pid):
+        return rf"the state database {re.escape(str(self.db.resolve()))} is in use by another KANARY \(pid {pid} on "
+
+    def test_a_second_runtime_on_the_same_database_is_refused_until_the_first_stops(self):
+        first = self.runtime()
+        first.start()
+        self.addCleanup(first.stop)
+        link = self.root / "link.db"
+        link.symlink_to(self.db)
+        for path in (self.db, link, Path(os.path.relpath(self.db))):
+            with self.subTest(path=path), self.assertRaisesRegex(StateDatabaseLockError, self.in_use(os.getpid())):
+                self.runtime(path)
+        self.assertEqual(first.reload_now({"full": True})["status"], "reloaded")
+        with self.assertRaisesRegex(StateDatabaseLockError, self.in_use(os.getpid())):
+            self.runtime()  # reload --full kept the lock
+        first.stop()
+        second = self.runtime()
+        second.start()
+        second.stop()
+        self.assertTrue((self.root / "state.db.lock").exists())  # left in place, holding nothing
+
+    def test_the_lock_of_a_killed_process_holds_nothing(self):
+        holder = subprocess.Popen(
+            [sys.executable, "-c", "import sys, time\nfrom kanary.store import lock_state_database\n"
+             "lock_state_database(sys.argv[1])\nprint('locked', flush=True)\ntime.sleep(60)", str(self.db)],
+            stdout=subprocess.PIPE, text=True,
+        )
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.kill)
+        self.addCleanup(holder.stdout.close)
+        self.assertEqual(holder.stdout.readline().strip(), "locked")
+        with self.assertRaisesRegex(StateDatabaseLockError, self.in_use(holder.pid)):
+            lock_state_database(self.db)
+        holder.kill()
+        holder.wait()
+        lock = lock_state_database(self.db)
+        self.assertTrue(lock.held)
+        lock.release()
+
+    def test_kanary_says_which_process_has_the_database_and_exits(self):
+        lock = lock_state_database(self.db)
+        self.addCleanup(lock.release)
+        result = subprocess.run(
+            [sys.executable, "-m", "kanary", str(self.root / "plugins"), "--api-host", "127.0.0.1", "--api-port", "0",
+             "--state-db", str(self.db)],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertRegex(result.stderr, "kanary: " + self.in_use(os.getpid()))
+        self.assertIn("give this one its own --state-db", result.stderr)
+
+    def test_no_lock_without_a_database_file_or_without_file_locks(self):
+        self.assertIsNone(lock_state_database(None))
+        self.assertIsNone(lock_state_database(":memory:"))
+        logging.disable(logging.NOTSET)
+        with mock.patch("kanary.store.fcntl.flock", side_effect=OSError(errno.ENOLCK, "No locks available")), \
+                self.assertLogs("kanary.store", "WARNING") as logs:
+            lock = lock_state_database(self.db)
+        self.assertFalse(lock.held)
+        self.assertIn("No locks available", logs.output[0])
+
