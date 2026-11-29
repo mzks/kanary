@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: KANARY HTTP API
-  version: 0.8.0
+  version: 0.9.0
   summary: The API of one KANARY node, used by kanaryctl, the Web viewer, and peer nodes.
   description: |
     The prose reference is docs/api.md; this file describes the same endpoints for tools.

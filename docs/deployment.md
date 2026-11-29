@@ -145,7 +145,7 @@ and `--user 0:0` as root, as the images up to 0.8.0 did.
 
 When using the published image, replace `kanary:local` with
 `ghcr.io/mzks/kanary:latest`. For reproducible production deployments, pin a
-release tag such as `ghcr.io/mzks/kanary:0.8.0`.
+release tag such as `ghcr.io/mzks/kanary:0.9.0`.
 
 The default container command is:
 
@@ -186,7 +186,7 @@ modules go where every user finds them (as `kanary`, pip puts them in its home,
 which a container run with another `--user` does not see).
 
 ```dockerfile
-FROM ghcr.io/mzks/kanary:0.8.0
+FROM ghcr.io/mzks/kanary:0.9.0
 
 USER root
 RUN python -m pip install 'psycopg[binary]' psutil
@@ -206,7 +206,7 @@ cd docker-deploy
 `Dockerfile`:
 
 ```dockerfile
-FROM ghcr.io/mzks/kanary:0.8.0
+FROM ghcr.io/mzks/kanary:0.9.0
 
 USER root
 RUN python -m pip install 'psycopg[binary]' psutil
@@ -232,7 +232,7 @@ docker run --rm \
 If plugin dependencies are collected in `requirements.txt`, you can also write:
 
 ```dockerfile
-FROM ghcr.io/mzks/kanary:0.8.0
+FROM ghcr.io/mzks/kanary:0.9.0
 
 COPY requirements.txt /tmp/requirements.txt
 USER root

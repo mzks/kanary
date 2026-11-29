@@ -142,7 +142,7 @@ denied` と出して止まります。plugin directory は読めれば十分で�
 
 公開済み image を使う場合は、`kanary:local` の代わりに
 `ghcr.io/mzks/kanary:latest` を指定できます。production deployment では、
-再現性のため `ghcr.io/mzks/kanary:0.8.0` のような release tag で pin するのが
+再現性のため `ghcr.io/mzks/kanary:0.9.0` のような release tag で pin するのが
 無難です。
 
 container の既定 command は次です。
@@ -185,7 +185,7 @@ install の間だけ `root` に切り替えて、後で戻します。こうす�
 動かした container からは見えません）。
 
 ```dockerfile
-FROM ghcr.io/mzks/kanary:0.8.0
+FROM ghcr.io/mzks/kanary:0.9.0
 
 USER root
 RUN python -m pip install 'psycopg[binary]' psutil
@@ -206,7 +206,7 @@ cd docker-deploy
 `Dockerfile`:
 
 ```dockerfile
-FROM ghcr.io/mzks/kanary:0.8.0
+FROM ghcr.io/mzks/kanary:0.9.0
 
 USER root
 RUN python -m pip install 'psycopg[binary]' psutil
@@ -232,7 +232,7 @@ docker run --rm \
 plugin 側 dependency をまとめた `requirements.txt` があるなら、次のようにも書けます。
 
 ```dockerfile
-FROM ghcr.io/mzks/kanary:0.8.0
+FROM ghcr.io/mzks/kanary:0.9.0
 
 COPY requirements.txt /tmp/requirements.txt
 USER root
